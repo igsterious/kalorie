@@ -86,7 +86,7 @@ python tools/convert.py cesta/k/NutriDatabaze-vXX-data-export.csv data/foods.jso
 ```
 
 Skript čte **cp1250** a opravuje čísla zapsaná s desetinnou čárkou.
-Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v6` → `v7`).
+Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v7` → `v8`).
 
 ## Testy
 
@@ -97,7 +97,7 @@ python -m http.server 8765          # v kořeni projektu
 ```
 
 - `python tools/runtest.py` — spustí `tools/selftest.html` v Playwright/Firefoxu:
-  190 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
+  191 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
   výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat,
   formulář vlastní potraviny, neznámé kódy, vložení zkopírované tabulky,
   čtečka ZXing na kreslených kódech, skener s falešnou kamerou a žádný požadavek mimo web)

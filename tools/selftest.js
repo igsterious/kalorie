@@ -711,6 +711,9 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     // the claim itself: across every test above (search, scans, scanner, backups…) nothing was requested from another site
     const outside = performance.getEntriesByType('resource').map(e => e.name).filter(u => new URL(u).origin !== location.origin);
     ok('no request left this site during the whole test run', outside.length === 0, outside.join(' '));
+    // 1.5.1: an update must not install files left in the browser's HTTP cache from the previous version
+    const sw = await (await fetch('sw.js', { cache: 'no-store' })).text();
+    ok('update downloads skip the browser cache', /cache: 'reload'/.test(sw) && /cache: 'no-cache'/.test(sw));
     await tab('today');
   }
 

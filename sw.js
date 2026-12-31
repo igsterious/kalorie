@@ -1,12 +1,16 @@
 /* Offline shell. Bump CACHE when any asset below changes. */
-const CACHE = 'kalorie-v7';
+const CACHE = 'kalorie-v8';
 const ASSETS = [
   './', 'index.html', 'app.css', 'app.js', 'data/foods.json',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'
 ];
 
+/* cache: 'reload' skips the browser's own HTTP cache (GitHub Pages lets it keep files for 10 minutes),
+   so a new version is never installed with a file left over from the previous one */
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE)
+    .then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 /* vendor/ (the ~1 MB barcode reader) is cached only on phones that needed it, at their first scan.
@@ -36,10 +40,10 @@ self.addEventListener('fetch', e => {
   // Open Food Facts: always live, never cached by the SW (the app caches hits itself)
   if (url.hostname.endsWith('openfoodfacts.org')) return;
 
-  // Same-origin: cache first, refresh in the background
+  // Same-origin: cache first, refresh in the background (no-cache: ask the server, never a stale browser copy)
   if (url.origin === location.origin) {
     e.respondWith(caches.match(request, { ignoreSearch: true }).then(hit => {
-      const net = fetch(request).then(res => {
+      const net = fetch(request, { cache: 'no-cache' }).then(res => {
         if (res.ok) caches.open(CACHE).then(c => c.put(request, res.clone()));
         return res;
       }).catch(() => hit);
