@@ -71,6 +71,9 @@ h3{margin:0 0 10px;font-size:15px;letter-spacing:.02em}
 .cform .row.ind>span{padding-left:14px;color:var(--dim);font-size:14px}
 .cform #cNm{width:58%;text-align:left}
 .cform input.bad{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
+.cform input.got{border-color:var(--acc)}
+.btn.cpaste{margin-top:0}
+.cgot{margin:10px 2px 0;color:var(--fg)}
 .cform small{font-size:11.5px}
 .ut{background:var(--card2);border:1px dashed var(--dim);border-radius:8px;padding:7px 0;font-size:13px;color:var(--fg)}
 .note{background:var(--card2);border-left:3px solid var(--carb);border-radius:10px;padding:10px 12px;font-size:13.5px;margin:0 0 12px}

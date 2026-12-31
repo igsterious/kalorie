@@ -1145,6 +1145,69 @@ function numIn(v) {
 }
 const numOut = v => v == null ? '' : String(v).replace('.', ',');
 
+/* Text of a nutrition table copied with the phone's camera (Circle to Search, Google Lens,
+   iPhone). Row names come back in any order and in several languages, often all names first
+   and all numbers after, so only the numbers are used: EU labels print them in a fixed order.
+   Returns { energy: {v, unit}, rows, portion, tooMany } or null when it is not a table. */
+const LROWS = CFIELDS.map(c => c[1]);                                   // fat sat carb sug fib prot salt
+const LMISS = { fat: 9, sat: 2, carb: 9, sug: 2, fib: 1, prot: 6, salt: 3 };  // cost of a row missing; fibre is optional
+function parseLabel(text) {
+  const num = s => Number(s.replace(',', '.'));
+  let t = String(text || '').replace(/\u00a0/g, ' ')
+    .replace(/(?<=^|[\s(]|\d\s?g)[Oo]\s?g(?!\p{Ll})/gu, ' 0 g')                          // "Og" read for "0 g", also in "6,1 gOg"
+    .replace(/\(?\s*8\s?400\s*kJ\s*\/\s*2\s?000\s*kcal\s*\)?/gi, ' ')                  // reference-intake footnote
+    .replace(/(?:\b(?:na|per|pro|je|w|v|in|za)\s+|[\/øØ]\s*)100\s*(?:g|ml)\b/gi, ' ')   // "na 100 g", "ø/100 g"
+    .replace(/\b100\s*(?:g|ml)\s*:/gi, ' ');
+  const kcal = [...t.matchAll(/(\d{1,4}(?:[.,]\d+)?)\s*kcal/gi)].map(m => num(m[1]));
+  const kj = [...t.matchAll(/(\d{2,5}(?:[.,]\d+)?)\s*kJ/gi)].map(m => num(m[1]));
+  t = t.replace(/\d+(?:[.,]\d+)?\s*(?:kcal|kJ|k\/)/gi, ' ')                            // "k/" = kJ misread
+    .replace(/\d+(?:[.,]\d+)?\s*%/g, ' ');                                               // % of reference intake
+  const en0 = kcal.length ? { v: kcal[0], unit: 'kcal' } : kj.length ? { v: kj[0], unit: 'kj' } : null;
+  // a second energy figure is the per-portion column: portion = its share of 100 g
+  const e2 = (kcal.length ? kcal : kj)[1];
+  let f = en0 && e2 ? e2 / en0.v : null;
+  if (!(f >= 0.05 && f <= 10) || Math.abs(f - 1) < 0.02) f = null;
+  // a value is a number with "g" after it, or one with a decimal comma. "g" may run straight into
+  // the next word when the text lost its line breaks ("17 gSůl"), so only a lowercase letter ends it
+  let vals = [...t.matchAll(/(\d+(?:[.,]\d+)?)\s*(g(?!\p{Ll}))?/gu)].filter(m => m[2] || /[.,]/.test(m[1])).map(m => num(m[1]));
+  if (f) {                                       // drop each value that is the portion share of an earlier one
+    const keep = [], used = new Set();
+    for (const x of vals) {
+      const i = keep.findIndex((a, k) => !used.has(k) && Math.abs(x - a * f) <= 0.051 + 0.03 * a * f);
+      if (i >= 0) used.add(i); else keep.push(x);
+    }
+    vals = keep;
+  }
+  vals = vals.filter(x => x <= 100);             // net weight, "250 g": not a per-100 g value
+  if (!en0 && vals.length < 3) return null;
+  const out = { energy: en0, rows: {}, portion: f ? Math.round(f * 100) : null, tooMany: vals.length > 7 };
+  if (!vals.length || out.tooMany) return out;
+  // place the numbers into the rows in order, trying every way to skip rows the copy left out;
+  // keep the placement that adds up (energy vs nutrients, sugars within carbs, saturates within fat)
+  const eK = en0 ? (en0.unit === 'kj' ? en0.v / KJ : en0.v) : null;
+  let best = null;
+  const score = idx => {
+    const r = {};
+    idx.forEach((s, k) => r[LROWS[s]] = vals[k]);
+    let c = LROWS.reduce((a, s) => a + (r[s] == null ? LMISS[s] : 0), 0);
+    if (r.sat > r.fat) c += 10;
+    if (r.sug > r.carb) c += 10;
+    if (eK && r.fat != null && r.carb != null && r.prot != null) {
+      const calc = 9 * r.fat + 4 * r.carb + 4 * r.prot + 2 * (r.fib || 0);
+      const err = Math.abs(eK - calc) / Math.max(calc, 1);
+      c += 5 * err + (err > 0.25 ? 8 : 0);
+    } else c += 8;
+    if (!best || c < best.c) best = { c, r };
+  };
+  const pick = (from, need, acc) => {
+    if (!need) return score(acc);
+    for (let i = from; i <= LROWS.length - need; i++) pick(i + 1, need - 1, [...acc, i]);
+  };
+  pick(0, vals.length, []);
+  out.rows = best.r;
+  return out;
+}
+
 /* typed values survive an accidental tap outside the sheet (not a reload) */
 let cDraft = null;
 
@@ -1168,8 +1231,10 @@ function customSheet(existingId, presetName = '', linkCode = null, note = '') {
   openSheet(`
     <h2>${f ? 'Upravit potravinu' : 'Vlastní potravina'}</h2>
     ${note ? `<p class="note">${note}</p>` : ''}
-    <p class="sub">Opište hodnoty na 100 g (u nápojů na 100 ml) shora dolů, jak jsou na obalu. Jednotku energie přepnete klepnutím na ni.</p>
-    <form class="card cform" id="cForm" style="margin:0" autocomplete="off">
+    <p class="sub">Text tabulky zkopírujte fotoaparátem (Circle to Search, Google Lens nebo fotoaparát iPhonu) a vložte, nebo hodnoty na 100 g (u nápojů 100 ml) opište shora dolů, jak jsou na obalu. Jednotku energie přepnete klepnutím na ni.</p>
+    <button type="button" class="btn ghost cpaste" id="cPaste">Vložit tabulku ze schránky</button>
+    <p class="hint cgot" id="cGot" hidden></p>
+    <form class="card cform" id="cForm" style="margin:12px 0 0" autocomplete="off">
       <label class="row"><span>Název</span><input id="cNm" type="text" enterkeyhint="next" autocapitalize="sentences" autocomplete="off" value="${esc(init('cNm'))}"></label>
       <div class="row"><span>Energie</span>${num('cKcal').replace('<input', '<input aria-label="Energie"')}<button type="button" class="ut" id="cEU" aria-label="Přepnout kcal / kJ">${uName(unit)}</button></div>
       ${CFIELDS.map(([id, , label, ind]) => `<label class="row${ind ? ' ind' : ''}"><span>${label}</span>${num(id)}<em>g</em></label>`).join('')}
@@ -1225,8 +1290,69 @@ function customSheet(existingId, presetName = '', linkCode = null, note = '') {
   const setUnit = u => { unit = u; $('#cEU').textContent = uName(u); stash(); check(true); };
   $('#cEU').onclick = () => setUnit(unit === 'kj' ? 'kcal' : 'kj');
 
+  /* ---- a nutrition table pasted as text fills every row at once */
+  const prev = Object.fromEntries(CORDER.map(id => [id, $('#' + id).value]));
+  const fill = r => {
+    const got = [];
+    if (r.energy) {
+      $('#cKcal').value = numOut(r.energy.v); got.push('cKcal');
+      unit = r.energy.unit; $('#cEU').textContent = uName(unit);
+    }
+    const anyRow = LROWS.some(k => r.rows[k] != null);
+    if (anyRow) for (const [id, k] of CFIELDS) {
+      $('#' + id).value = numOut(r.rows[k]);
+      if (r.rows[k] != null) got.push(id);
+    }
+    if (anyRow && r.portion && !$('#cServ').value) { $('#cServ').value = String(r.portion); got.push('cServ'); }
+    $$('#cForm input').forEach(i => { i.classList.remove('bad'); i.classList.toggle('got', got.includes(i.id)); });
+    const empty = CFIELDS.filter(([id]) => !$('#' + id).value).map(c => c[2]);
+    $('#cGot').textContent =
+        r.tooMany ? 'V textu je víc čísel, než má tabulka řádků' + (r.energy ? ' – vyplnila se jen energie' : '') + '. Zkopírujte jen tabulku.'
+      : !anyRow ? 'Z textu šla přečíst jen energie. Doplňte zbytek, nebo zkopírujte celou tabulku i s čísly.'
+      : 'Vyplněno z textu – zkontrolujte hodnoty proti obalu.'
+        + (r.energy ? '' : ' Energie se nenašla, doplňte ji.')
+        + (empty.length ? ` Prázdné zůstalo: ${empty.join(', ')} – doplňte, pokud to na obalu je.` : '');
+    $('#cGot').hidden = false;
+    CORDER.forEach(id => prev[id] = $('#' + id).value);
+    stash(); check(true);
+    if (!$('#cNm').value.trim()) $('#cNm').focus();
+    return got;
+  };
+  /** short text (a name, one number) pastes as usual; returns the filled field ids or null */
+  const tryText = txt => {
+    txt = String(txt || '').trim();
+    if (txt.length < 25 && !txt.includes('\n')) return null;
+    const r = parseLabel(txt);
+    return r ? fill(r) : null;
+  };
+  // long-press → Vložit
+  form.addEventListener('paste', ev => { if (tryText(ev.clipboardData?.getData('text'))) ev.preventDefault(); });
+  // text inserted by the keyboard (e.g. its clipboard suggestion) instead of a paste
+  form.addEventListener('beforeinput', ev => {
+    if (ev.cancelable && ev.data && ev.data.length >= 25 && tryText(ev.data)) ev.preventDefault();
+  });
+  $('#cPaste').onclick = async () => {
+    let txt = null;
+    try { txt = await navigator.clipboard.readText(); } catch { /* not allowed or not supported */ }
+    if (txt == null) return toast('Podržte prst v kterémkoli poli a zvolte Vložit');
+    const r = parseLabel(txt);
+    if (!r) return toast('Ve schránce není tabulka výživových hodnot');
+    fill(r);
+  };
+
   form.onsubmit = ev => ev.preventDefault();
-  form.addEventListener('input', ev => { ev.target.classList.remove('bad'); stash(); check(false); });
+  form.addEventListener('input', ev => {
+    const el = ev.target;
+    // last resort: a table that landed in a field anyway, its line breaks already stripped
+    if (el.value.length >= 25 && (el.id !== 'cNm' || /\d\s*(?:kcal|kJ)/i.test(el.value))) {
+      const before = prev[el.id];
+      const got = tryText(el.value);
+      if (got) { if (!got.includes(el.id)) { el.value = before; prev[el.id] = before; stash(); } return; }
+    }
+    el.classList.remove('bad', 'got');
+    prev[el.id] = el.value;
+    stash(); check(false);
+  });
   form.addEventListener('change', () => check(true));
   // the keyboard's "next" key walks down the label; "done" on the last row just closes the keyboard
   form.addEventListener('keydown', ev => {
@@ -1321,7 +1447,7 @@ function renderSettings() {
   const bytes = new Blob([JSON.stringify(S)]).size;
   $('#dataStats').textContent =
     `${dayCount} zapsaných dní · ${S.meals.length} jídel · ${S.custom.length} vlastních potravin · ${Object.keys(S.barcodes).length} kódů · ${(bytes / 1024).toFixed(1)} kB`;
-  $('#verLine').textContent = 'Kalorie 1.2 · ' + (FOODS.length || '…') + ' potravin načteno';
+  $('#verLine').textContent = 'Kalorie 1.3 · ' + (FOODS.length || '…') + ' potravin načteno';
 }
 
 const splitLine = () => {
@@ -1390,7 +1516,7 @@ $('#impFile').onchange = async e => {
 /* Test/debug surface (used by tools/selftest.js). */
 window.KT = {
   get S() { return S; }, get day() { return day; },
-  search, findFood, handleBarcode, fromOFF, parseServing, totals, save, today, checkDay,
+  search, findFood, handleBarcode, fromOFF, parseServing, parseLabel, totals, save, today, checkDay,
   skew: n => { skewDays = n; }, reload: () => { S = load(); }
 };
 

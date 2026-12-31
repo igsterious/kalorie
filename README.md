@@ -25,6 +25,9 @@ se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v tele
 - **vlastní potraviny**: pole v pořadí jako na každém obalu v EU, desetinná čárka i tečka,
   energie v kJ nebo kcal, kontrola opsaných hodnot (energie vs. živiny, cukry vs. sacharidy);
   rozepsaný formulář přežije omylem zavřené okno; „Vytvořit…“ je i pod výsledky hledání
+- **vložení tabulky jako textu**: text zkopírovaný fotoaparátem (Circle to Search, Google Lens,
+  iPhone) vyplní všechna pole najednou; appka bere jen čísla v pevném pořadí EU tabulky,
+  sloupec „na porci“ pozná podle druhé hodnoty energie a vybere rozložení, které sedí s energií
 - přepínač **kJ / kcal**
 - výpočet potřeby energie (Mifflin–St Jeor) a automatické rozdělení maker
 - historie 14 dní + přehled všech zapsaných dnů
@@ -76,7 +79,7 @@ python tools/convert.py cesta/k/NutriDatabaze-vXX-data-export.csv data/foods.jso
 ```
 
 Skript čte **cp1250** a opravuje čísla zapsaná s desetinnou čárkou.
-Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v4` → `v5`).
+Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v5` → `v6`).
 
 ## Testy
 
@@ -87,9 +90,9 @@ python -m http.server 8765          # v kořeni projektu
 ```
 
 - `python tools/runtest.py` — spustí `tools/selftest.html` v Playwright/Firefoxu:
-  146 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
+  176 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
   výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat,
-  formulář vlastní potraviny a neznámé kódy)
+  formulář vlastní potraviny, neznámé kódy, vložení zkopírované tabulky)
 - `python tools/mkselftest.py` — po změně `index.html` znovu vytvoří `selftest.html`
 - `tools/bctest.html` — skutečné volání Open Food Facts + fallback pro neznámý kód
 - `tools/narrow.html` — kontrola rozvržení na 360 px

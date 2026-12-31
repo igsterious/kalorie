@@ -161,6 +161,7 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
 
     await v11();
     await v12();
+    await v13();
     ok('no errors overall', errs.length === 0, errs.join(' | '));
 
     const fail = checks.filter(c => !c.pass);
@@ -538,6 +539,104 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
 
     const shown = $$('[hidden]').filter(el => getComputedStyle(el).display !== 'none').map(el => el.id || el.className);
     ok('v1.2: no [hidden] element is displayed', shown.length === 0, shown.join(' | '));
+  }
+
+  /* ================================================ v1.3: pasting a copied nutrition table */
+  // exactly what Circle to Search copied from four real packs (31 Dec 2026)
+  const LABELS = {
+    mango: '1540 kJ/364 kcal\n\n0,8 g\n\nVýživové údaje na 100 g:\n\nEnergetická hodnota\n\nTuky\n\nz toho nasycené mastné kyseliny\n\nSacharidy\n\nz toho cukry\n\n82,9 g\n\n74,4 g\n\nBílkoviny\n\n1,8 g\n\n0,02 g',
+    grizly: 'Energetická hodnota/ Energy /Energie / Energetická hodnota Wartośé Energetyczna / Energia érték /Valoare energetica\n\nTuky/Fat/Fett/Tuky/Tluszcz/Zsírok/Grăsimi.. z toho nasycené mastné kyseliny / of which saturates / davon gesättigte Fettsäuren z toho nasytené mastné kyseliny / w tym kwasy tłuszczowe nasycone /ebbol telített zsírsavak / din care acizi graşi saturaţi..\n\n2021 kJ/482 kcal\n\nSacharidy/Carbohydrate /Kohlenhydrate / Sacharidy/ Weglowodany/Szénhidrátok / Carbohidraţi z toho cukry/ of which sugars / davon Zucker /z toho cukry/w tym cukry/ebből cukrok / din care zaharuri.\n\nVisknina/Fibre/Ballaststoffe/Vláknina /Błonnik/ Rost / Fibre\n\nBakoviny/Protein / Eiweiß/Bielkoviny/Białko / Fehérje / Proteine Sl/Salt/Salz /Sol/Sól/Só/Sare',
+    lidl: '0/100 g 1629 k/ 385 kcal\n\nв/50 9\n\n%\n\n815 kJ\n\n193 kcal 10%\n\n3,9 g\n\n1,9g\n\n3%\n\n1,2 g\n\n0,6 g\n\n75,4 g\n\n37,7\n\n15%\n\n43,4 g\n\n24%\n\n11,4 g\n\n0,12 g\n\n21,7 g\n\n5,7 g 0,06 g\n\n11%\n\n1%\n\nEnergetická hodnota/Erergia/Energia/Energijska vrednost/ Energija/Енергийна стойност\n\nTuky/Tuky/Zsir/Maščobe/Masti/Мазнини\n\nz toho nasycené mastné kyseliny/z toho nasýtené mastr.é kyseliny/amelyból telített zsírsavak/od tega nasičene maščobe/od kojih zasićene masne kiseline/om които\n\nнаситени мастни киселини\n\nSacharidy/Sacharidy/Szénhidrát/Ogljikovi hidrati/ Ugljikohidrati/Въглехидрати\n\nz toho cukry/z toho cukry/amelyból cukrok/od tega sladkorji/ od kojih šećeri/от които захари\n\nBílkoviny/Bielkoviny/Fehérje/Beljakovine/Bjelančevine/\n\nБелтъци\n\nSül/Soľ/Só/Sol/Sol/Con',
+    kiwi: 'νγάινονέ ύDAJE NΑ 100 Θ:\n\nEnergetická hodnota:\n\nTuky:\n\nNasycené tuky:\n\nSacharidy (z toho cukry):\n\nVláknina:\n\n1447 kJ/ 343 kcal\n\n2,8 g\n\n0,1 g\n\n65 g (50 g)\n\n17 g\n\n6,1 g\n\nOg\n\nSůl:'
+  };
+  // what each copy holds, as printed on the pack (the mango copy lost saturates "0 g", Grizly's lost all grams)
+  const HELD = {
+    mango: { kcal: 364, fat: 0.8, carb: 82.9, sug: 74.4, prot: 1.8, salt: 0.02 },
+    grizly: { kcal: 482 },
+    lidl: { kcal: 385, fat: 3.9, sat: 1.2, carb: 75.4, sug: 43.4, prot: 11.4, salt: 0.12 },
+    kiwi: { kcal: 343, fat: 2.8, sat: 0.1, carb: 65, sug: 50, fib: 17, prot: 6.1, salt: 0 }
+  };
+  const ROWS = ['fat', 'sat', 'carb', 'sug', 'fib', 'prot', 'salt'];
+  /** right / wrong / missing rows of a parse against what the copy holds */
+  const grade = (r, held) => {
+    const got = { kcal: r?.energy?.unit === 'kcal' ? r.energy.v : undefined, ...(r?.rows || {}) };
+    const g = { right: [], wrong: [], missing: [] };
+    for (const k of ['kcal', ...ROWS]) {
+      if (got[k] == null) { if (held[k] != null) g.missing.push(k); }
+      else (got[k] === held[k] ? g.right : g.wrong).push(k + '=' + got[k]);
+    }
+    return g;
+  };
+  // Firefox blanks the data of a script-made paste event (a real paste carries it), so hand it over directly
+  const pasteInto = (sel, text) => {
+    const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', { value: { getData: t => /^text(\/plain)?$/.test(t) ? text : '' } });
+    $(sel).dispatchEvent(ev); return ev.defaultPrevented;
+  };
+  const clip = fn => Object.defineProperty(navigator, 'clipboard', { value: { readText: fn }, configurable: true });
+  const vals = () => ['cKcal', 'cFat', 'cSat', 'cCarb', 'cSug', 'cFib', 'cProt', 'cSalt', 'cServ'].map(id => $('#' + id).value).join('|');
+
+  async function v13() {
+    const P = KT.parseLabel;
+    // ---- the parser on each copy: every number it holds lands in the right row
+    for (const [k, txt] of Object.entries(LABELS)) {
+      const g = grade(P(txt), HELD[k]);
+      ok(`parse ${k}: all ${Object.keys(HELD[k]).length} held values right`, !g.wrong.length && !g.missing.length, JSON.stringify(g));
+    }
+    ok('parse lidl: portion 50 g from the second column', P(LABELS.lidl).portion === 50, P(LABELS.lidl).portion);
+    ok('reference-intake footnote ignored', JSON.stringify(P(LABELS.lidl + '\n(8400 kJ/2000 kcal)')) === JSON.stringify(P(LABELS.lidl)));
+    // the same copies with their line breaks gone (text typed in by a keyboard): never a wrong number
+    for (const [k, txt] of Object.entries(LABELS)) {
+      const g = grade(P(txt.replace(/\n/g, '')), HELD[k]);
+      ok(`parse ${k} without line breaks: no wrong value`, !g.wrong.length && g.right.length >= 1, JSON.stringify(g));
+    }
+    const kjOnly = P('Energie 1540 kJ\nTuky 0,8 g\nSacharidy 82,9 g\nBílkoviny 1,8 g');
+    ok('kJ-only table keeps kJ', kjOnly.energy.unit === 'kj' && kjOnly.energy.v === 1540 && kjOnly.rows.prot === 1.8 && kjOnly.rows.carb === 82.9, JSON.stringify(kjOnly));
+    ok('a number is not a table', P('2,8') === null && P('Mango sušené mrazem 30 g') === null);
+
+    // ---- in the form
+    await fresh();
+    await tab('settings'); click('#newCustom'); await wait(60);
+    ok('paste: kiwi into the name field is caught', pasteInto('#cNm', LABELS.kiwi));
+    ok('…fills every row', vals() === '343|2,8|0,1|65|50|17|6,1|0|', vals());
+    ok('…unit kcal, filled rows marked', $('#cEU').textContent === 'kcal' && $$('#cForm input.got').length === 8, $$('#cForm input.got').length);
+    ok('…name left empty and focused, no warning', $('#cNm').value === '' && document.activeElement === $('#cNm') && $('#cChk').hidden);
+    ok('…says to check against the pack', !$('#cGot').hidden && $('#cGot').textContent.includes('zkontrolujte'), $('#cGot').textContent);
+    ok('a single number pastes as usual', pasteInto('#cFat', '2,8') === false);
+    pasteInto('#cKcal', LABELS.mango);
+    ok('mango: rows replaced, saturates left empty', vals() === '364|0,8||82,9|74,4||1,8|0,02|', vals());
+    ok('…empty rows named', $('#cGot').textContent.includes('z toho nasycené, Vláknina'), $('#cGot').textContent);
+    pasteInto('#cKcal', LABELS.grizly);
+    ok('grizly: energy only, other rows kept', vals() === '482|0,8||82,9|74,4||1,8|0,02|', vals());
+    ok('…and says so', $('#cGot').textContent.includes('jen energie'), $('#cGot').textContent);
+    type('#cFat', '0,9');
+    ok('editing a filled row clears its mark', !$('#cFat').classList.contains('got'));
+    try {
+      clip(async () => LABELS.lidl);
+      click('#cPaste'); await wait(40);
+      ok('button: lidl from the clipboard', vals() === '385|3,9|1,2|75,4|43,4||11,4|0,12|50', vals());
+      type('#cNm', 'Lidl vločky');
+      click('#cSave'); await wait(100);
+      const c = KT.S.custom.find(x => x.cs === 'Lidl vločky');
+      ok('pasted food saved', c && c.kcal === 385 && c.fat === 3.9 && c.sug === 43.4 && c.salt === 0.12 && c.serving === 50 && c.fib === null, JSON.stringify(c));
+
+      await tab('settings'); click('#newCustom'); await wait(60);
+      const bi = new InputEvent('beforeinput', { data: LABELS.kiwi, inputType: 'insertText', bubbles: true, cancelable: true });
+      $('#cNm').dispatchEvent(bi);
+      ok('keyboard-inserted table caught before it lands', bi.defaultPrevented && $('#cFat').value === '2,8' && $('#cNm').value === '');
+      typing('#cSalt', LABELS.mango.replace(/\n/g, ''));
+      ok('table already in a field (no line breaks): filled, field fixed', $('#cKcal').value === '364' && $('#cSalt').value === '0,02' && $('#cCarb').value === '82,9', vals());
+      type('#cNm', 'Testík');
+      typing('#cNm', 'Testík 1540 kJ/364 kcal0,8 g82,9 g74,4 g1,8 g0,02 g');
+      ok('…in the name field too, name restored', $('#cNm').value === 'Testík', $('#cNm').value);
+      clip(async () => { throw new Error('denied'); });
+      click('#cPaste'); await wait(40);
+      ok('clipboard refused: says how to paste by hand', $('#toast').textContent.includes('Podržte prst'), $('#toast').textContent);
+      clip(async () => 'Mango');
+      click('#cPaste'); await wait(40);
+      ok('no table in the clipboard: says so', $('#toast').textContent.includes('není tabulka'), $('#toast').textContent);
+      await closeSheet();
+    } finally { delete navigator.clipboard; }
   }
 
   addEventListener('load', () => run().catch(e => {
