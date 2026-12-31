@@ -10,7 +10,8 @@ se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v tele
 - deník po dnech a jídlech (snídaně / oběd / večeře / svačina), listování zpět
 - kruh denní energie + pruhy bílkovin, sacharidů a tuků proti cíli
 - vyhledávání bez diakritiky, česky i anglicky (`cesnek` → Česnek, `salmon` → Losos)
-- skenování čárových kódů kamerou → Open Food Facts; načtený produkt se uloží
+- skenování čárových kódů kamerou (zelené tlačítko **Skenovat** vedle hledání) → Open Food Facts;
+  načtený produkt se uloží
   do telefonu, takže podruhé funguje i offline. Prohlížeče bez vlastní čtečky (všechny
   na iPhonu) dostanou ZXing ve WebAssembly: `vendor/zxing`, ~1 MB, stáhne se jen tam
   a jen při prvním skenu, pak funguje i offline
@@ -97,7 +98,7 @@ python -m http.server 8765          # v kořeni projektu
 ```
 
 - `python tools/runtest.py` — spustí `tools/selftest.html` v Playwright/Firefoxu:
-  191 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
+  197 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
   výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat,
   formulář vlastní potraviny, neznámé kódy, vložení zkopírované tabulky,
   čtečka ZXing na kreslených kódech, skener s falešnou kamerou a žádný požadavek mimo web)

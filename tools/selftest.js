@@ -164,6 +164,7 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     await v13();
     await v14();
     await v15();
+    await v16();
     ok('no errors overall', errs.length === 0, errs.join(' | '));
 
     const fail = checks.filter(c => !c.pass);
@@ -714,6 +715,29 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     // 1.5.1: an update must not install files left in the browser's HTTP cache from the previous version
     const sw = await (await fetch('sw.js', { cache: 'no-store' })).text();
     ok('update downloads skip the browser cache', /cache: 'reload'/.test(sw) && /cache: 'no-cache'/.test(sw));
+    await tab('today');
+  }
+
+  /* ================================================ v1.6: a scan button you can't miss */
+  async function v16() {
+    await tab('add');
+    const b = $('#scanOpen'), r = b.getBoundingClientRect(), q = $('#q').getBoundingClientRect();
+    ok('scan button sits beside the search field, not in the header', !!b.closest('.searchbar') && !b.closest('.topbar'));
+    ok('scan button is labelled "Skenovat" and green', b.textContent.trim() === 'Skenovat' && getComputedStyle(b).backgroundColor === getComputedStyle(document.documentElement).getPropertyValue('--acc').trim().replace(/^#(..)(..)(..)$/, (m, x, y, z) => `rgb(${parseInt(x, 16)}, ${parseInt(y, 16)}, ${parseInt(z, 16)})`),
+      b.textContent.trim() + ' / ' + getComputedStyle(b).backgroundColor);
+    ok('scan button is as tall as the search field', Math.abs(r.height - q.height) < 1 && r.height >= 44, r.height + ' vs ' + q.height);
+    // the narrowest common phones are 360 px wide: the search placeholder must still fit beside the button there
+    const cs = getComputedStyle($('#q')), cx = document.createElement('canvas').getContext('2d');
+    cx.font = `${cs.fontSize} ${cs.fontFamily}`;
+    const need = cx.measureText($('#q').placeholder).width + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + 2;
+    const have = 360 - 32 - 8 - r.width;
+    ok('search placeholder fits beside the button on a 360 px phone', need <= have, Math.round(need) + ' needed, ' + Math.round(have) + ' available');
+    // typing keeps everything in place (the clear button stays inside the field)
+    input('#q', 'jabl'); await wait(200);
+    const c = $('#qClear').getBoundingClientRect();
+    ok('clear button stays inside the search field', !$('#qClear').hidden && c.right <= q.right && c.left >= q.left);
+    ok('scan button does not move while typing', Math.abs(b.getBoundingClientRect().top - r.top) < 1);
+    input('#q', ''); await wait(150);
     await tab('today');
   }
 

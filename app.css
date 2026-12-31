@@ -122,9 +122,14 @@ h3{margin:0 0 10px;font-size:15px;letter-spacing:.02em}
   box-shadow:0 8px 24px rgba(0,0,0,.35)}
 
 /* ---------- search ---------- */
-.searchbar{position:relative;padding:10px 16px}
+.searchbar{display:flex;gap:8px;padding:10px 16px}
+.qwrap{position:relative;flex:1;min-width:0}
 .searchbar input{width:100%;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px 40px 13px 14px}
-.searchbar .clear{position:absolute;right:24px;top:50%;transform:translateY(-50%);
+/* the scanner sits right beside the search, green and labelled, so nobody has to hunt for it */
+.scanbtn{flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;border:0;border-radius:12px;
+  background:var(--acc);color:#04130a;font-weight:600}
+.scanbtn:active{background:var(--acc2)}
+.searchbar .clear{position:absolute;right:8px;top:50%;transform:translateY(-50%);
   background:var(--card2);border:0;width:26px;height:26px;border-radius:50%;color:var(--dim);font-size:18px;line-height:1}
 .chips{display:flex;gap:8px;padding:0 16px 10px;overflow-x:auto;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
