@@ -35,6 +35,9 @@ se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v tele
 - historie 14 dní + přehled všech zapsaných dnů
 - záloha přes sdílení telefonu (Disk, e-mail…) nebo stažením; připomínka, když je záloha stará
 - funguje **bez internetu** (service worker), instaluje se na plochu jako appka
+- karta **Soukromí** v Nastavení: deník je jen v telefonu, žádné účty, reklamy ani měření
+  návštěvnosti; ven jde jen číslo čárového kódu do Open Food Facts. Testy hlídají, že
+  aplikace nic jiného mimo svůj web nenačítá
 
 ## Struktura
 
@@ -83,7 +86,7 @@ python tools/convert.py cesta/k/NutriDatabaze-vXX-data-export.csv data/foods.jso
 ```
 
 Skript čte **cp1250** a opravuje čísla zapsaná s desetinnou čárkou.
-Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v5` → `v6`).
+Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v6` → `v7`).
 
 ## Testy
 
@@ -94,10 +97,10 @@ python -m http.server 8765          # v kořeni projektu
 ```
 
 - `python tools/runtest.py` — spustí `tools/selftest.html` v Playwright/Firefoxu:
-  186 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
+  190 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
   výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat,
   formulář vlastní potraviny, neznámé kódy, vložení zkopírované tabulky,
-  čtečka ZXing na kreslených kódech a skener s falešnou kamerou)
+  čtečka ZXing na kreslených kódech, skener s falešnou kamerou a žádný požadavek mimo web)
 - `python tools/mkselftest.py` — po změně `index.html` znovu vytvoří `selftest.html`
 - `tools/bctest.html` — skutečné volání Open Food Facts + fallback pro neznámý kód
 - `tools/narrow.html` — kontrola rozvržení na 360 px

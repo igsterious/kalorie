@@ -1498,7 +1498,7 @@ function renderSettings() {
   const bytes = new Blob([JSON.stringify(S)]).size;
   $('#dataStats').textContent =
     `${dayCount} zapsaných dní · ${S.meals.length} jídel · ${S.custom.length} vlastních potravin · ${Object.keys(S.barcodes).length} kódů · ${(bytes / 1024).toFixed(1)} kB`;
-  $('#verLine').textContent = 'Kalorie 1.4 · ' + (FOODS.length || '…') + ' potravin načteno';
+  $('#verLine').textContent = 'Kalorie 1.5 · ' + (FOODS.length || '…') + ' potravin načteno';
 }
 
 const splitLine = () => {

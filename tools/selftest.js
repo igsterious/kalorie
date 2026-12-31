@@ -163,6 +163,7 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     await v12();
     await v13();
     await v14();
+    await v15();
     ok('no errors overall', errs.length === 0, errs.join(' | '));
 
     const fail = checks.filter(c => !c.pass);
@@ -696,6 +697,21 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     await wait(600);                                   // a few frames through the reader
     click('#scanClose'); await wait(60);
     ok('scanner closes and frees the camera', $('#scanner').hidden && !$('#cam').srcObject);
+  }
+
+  /* ================================================ v1.5: privacy */
+  async function v15() {
+    await tab('settings');
+    const card = [...document.querySelectorAll('#view-settings .card')].find(c => c.querySelector('h3')?.textContent === 'Soukromí');
+    const txt = card ? card.textContent : '';
+    ok('privacy card in the settings', !!card);
+    ok('privacy: the journal stays on the phone, no accounts, no tracking',
+      /jen v tomto telefonu/.test(txt) && /účty/.test(txt) && /měření návštěvnosti/.test(txt), txt);
+    ok('privacy: says the one thing that leaves (barcode number to Open Food Facts)', /čárového kódu/.test(txt) && /Open Food Facts/.test(txt), txt);
+    // the claim itself: across every test above (search, scans, scanner, backups…) nothing was requested from another site
+    const outside = performance.getEntriesByType('resource').map(e => e.name).filter(u => new URL(u).origin !== location.origin);
+    ok('no request left this site during the whole test run', outside.length === 0, outside.join(' '));
+    await tab('today');
   }
 
   addEventListener('load', () => run().catch(e => {

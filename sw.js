@@ -1,5 +1,5 @@
 /* Offline shell. Bump CACHE when any asset below changes. */
-const CACHE = 'kalorie-v6';
+const CACHE = 'kalorie-v7';
 const ASSETS = [
   './', 'index.html', 'app.css', 'app.js', 'data/foods.json',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'
