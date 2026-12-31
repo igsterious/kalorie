@@ -34,7 +34,7 @@ se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v tele
 index.html  app.css  app.js      vlastní aplikace (bez frameworku, bez buildu)
 data/foods.json                  převedená databáze (313 kB)
 sw.js  manifest.webmanifest       offline režim + instalace na plochu
-icons/                            ikony aplikace
+icons/                            ikony; source.jpg → python tools/icon_from_image.py
 tools/                            převodník dat, generátor ikon, testy (běží jen lokálně)
 ```
 
