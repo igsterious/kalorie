@@ -1,0 +1,1321 @@
+/* Kalorie — offline calorie tracker
+   Data: NutriDatabáze v11.26 (MZe ČR) bundled locally + Open Food Facts for barcodes.
+   Everything the user logs stays in localStorage on this device. */
+(() => {
+'use strict';
+
+/* ------------------------------------------------------------------ utils */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const r0 = n => Math.round(n || 0);
+const r1 = n => Math.round((n || 0) * 10) / 10;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const plural = (n, one, few, many) => n === 1 ? one : n >= 2 && n <= 4 ? few : many;
+const itemsTxt = n => `${n} ${plural(n, 'položka', 'položky', 'položek')}`;
+
+/** Diacritics-insensitive fold — must match tools/convert.py */
+const fold = s => s.toLowerCase().normalize('NFKD')
+  .replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]+/g, ' ').trim();
+
+const iso = d => {                      // local date -> YYYY-MM-DD (never UTC-shifted)
+  const p = new Date(d);
+  p.setMinutes(p.getMinutes() - p.getTimezoneOffset());
+  return p.toISOString().slice(0, 10);
+};
+let skewDays = 0;                       // test hook only (KT.skew), always 0 in real use
+const today = () => { const d = new Date(); d.setDate(d.getDate() + skewDays); return iso(d); };
+const shiftDay = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return iso(d); };
+const DOW = ['neděle', 'pondělí', 'úterý', 'středa', 'čtvrtek', 'pátek', 'sobota'];
+const dayLabel = s => {
+  if (s === today()) return 'Dnes';
+  if (s === shiftDay(today(), -1)) return 'Včera';
+  const d = new Date(s + 'T12:00');
+  return `${DOW[d.getDay()]} ${d.getDate()}. ${d.getMonth() + 1}.`;
+};
+
+/* toast, optionally with one action button (used for "Zpět" / undo) */
+let toastT;
+const toast = (msg, act) => {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>` + (act ? `<button id="toastAct">${esc(act.label)}</button>` : '');
+  t.hidden = false;
+  if (act) $('#toastAct').onclick = () => { t.hidden = true; act.fn(); };
+  clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), act ? 5000 : 2200);
+};
+const buzz = ms => { try { navigator.vibrate?.(ms); } catch {} };
+
+/* tap + long-press on one element. After a long press the click that the
+   browser may still send is swallowed, even if the element was re-rendered. */
+let swallowClick = false;
+document.addEventListener('click', e => {
+  if (swallowClick) { swallowClick = false; e.stopPropagation(); e.preventDefault(); }
+}, true);
+document.addEventListener('pointerup', () => {
+  if (swallowClick) setTimeout(() => { swallowClick = false; }, 60);
+}, true);
+function press(el, tap, long) {
+  let t = null, sx = 0, sy = 0;
+  const clear = () => { clearTimeout(t); t = null; };
+  const fire = () => { clear(); swallowClick = true; buzz(25); long(); };
+  el.addEventListener('pointerdown', e => { sx = e.clientX; sy = e.clientY; clear(); t = setTimeout(fire, 480); });
+  el.addEventListener('pointermove', e => { if (t && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) clear(); });
+  for (const n of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(n, clear);
+  el.addEventListener('contextmenu', e => { e.preventDefault(); if (t) fire(); });
+  el.addEventListener('click', tap);
+}
+
+/* ------------------------------------------------------------------ store */
+const KEY = 'kalorie.v1';
+const DEFAULTS = {
+  goal: { kcal: 2000, prot: 120, carb: 230, fat: 65 },
+  profile: { sex: 'm', age: 40, ht: 178, wt: 80, act: '1.375', adj: '0' },
+  log: {}, custom: [], barcodes: {}, recent: [], fav: [],
+  // v1.1
+  units: {},        // "src:ref" -> [{ n: 'plátek', g: 15.6 }]
+  quick: [],        // shortcuts: { k, src, ref, un, cnt } or { k, src, ref, un: null, g }
+  meals: [],        // Moje jídla: { id, name, items: [{ src, ref, name, g, n, u?, cnt? }], cooked }
+  energy: 'kcal',   // 'kcal' | 'kj' (display only; everything is stored in kcal)
+  lastBackup: 0, nagSnooze: 0,
+  seen: {}          // one-off hints already used (pick = multi-select)
+};
+let S = load();
+
+/** Bring an older store (or backup) up to date. Never drops a field. */
+function migrate(s) {
+  if (!s.ver) {
+    // v1 favourites become shortcuts without a fixed amount: a tap opens the amount sheet
+    if (!s.quick.length && s.fav?.length) {
+      s.quick = s.fav.map(k => { const [src, ...r] = k.split(':'); return { k: uid(), src, ref: r.join(':'), un: null, g: null }; });
+    }
+    s.ver = 2;
+  }
+  return s;
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return migrate(Object.assign(structuredClone(DEFAULTS), JSON.parse(raw)));
+  } catch (e) { console.warn('store read failed', e); }
+  return migrate(structuredClone(DEFAULTS));
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { toast('Úložiště je plné – zazálohujte a smažte staré dny'); }
+}
+
+/* energy unit (display only) */
+const KJ = 4.184;
+const EU = () => S.energy === 'kj' ? 'kJ' : 'kcal';
+const en = kcal => r0(S.energy === 'kj' ? (kcal || 0) * KJ : kcal);
+const enIn = v => S.energy === 'kj' ? v / KJ : v;
+
+/* --------------------------------------------------------------- food data */
+const MEALS = [
+  { k: 'b', n: 'Snídaně' }, { k: 'l', n: 'Oběd' },
+  { k: 'd', n: 'Večeře' }, { k: 's', n: 'Svačina' }
+];
+const mealNow = () => { const h = new Date().getHours(); return h < 10 ? 'b' : h < 15 ? 'l' : h < 21 ? 'd' : 's'; };
+const mealName = k => MEALS.find(m => m.k === k)?.n || '';
+
+let FOODS = [];
+const dbReady = fetch('data/foods.json')
+  .then(r => r.json())
+  .then(j => { FOODS = j; })
+  .catch(() => toast('Databázi potravin se nepodařilo načíst'));
+
+const NUT = ['kcal', 'prot', 'carb', 'fat', 'sat', 'sug', 'fib', 'salt'];
+/** Normalised nutrient block per 100 g. */
+const nutriOf = f => { const o = {}; for (const k of NUT) o[k] = f[k] ?? null; return o; };
+const scale = (n, g) => {
+  const o = {}; for (const k in n) o[k] = n[k] == null ? null : n[k] * g / 100; return o;
+};
+const sumN = list => {
+  const t = {}; for (const k of NUT) t[k] = 0;
+  for (const { n, g } of list) { const s = scale(n, g); for (const k of NUT) t[k] += s[k] || 0; }
+  return t;
+};
+const gr = x => Math.round(x * 10) / 10;           // grams to 0.1 g
+const fkey = (src, ref) => src + ':' + ref;
+const splitKey = k => { const [src, ...r] = k.split(':'); return { src, ref: r.join(':') }; };
+
+const findFood = (src, ref) =>
+  src === 'custom' ? S.custom.find(f => f.id === ref)
+  : src === 'off'  ? S.barcodes[ref]?.food
+  : src === 'meal' ? mealAsFood(mealById(ref))
+  : FOODS.find(f => f.id === ref);
+
+/* ----------------------------------------------------------- Moje jídla */
+const mealById = id => S.meals.find(m => m.id === id);
+/** live nutrients of an ingredient (falls back to the stored snapshot) */
+const itemN = it => { const f = it.src !== 'meal' && findFood(it.src, it.ref); return f ? nutriOf(f) : it.n; };
+const mealTotals = m => sumN(m.items.map(it => ({ n: itemN(it), g: it.g })));
+/** A recipe (cooked weight known) behaves like a food per 100 g; a set is logged item by item. */
+function mealAsFood(m) {
+  if (!m) return null;
+  const t = mealTotals(m);
+  if (m.cooked) {
+    const o = { id: m.id, cs: m.name, brand: `hotové ${r0(m.cooked)} g`, recipe: true };
+    for (const k of NUT) o[k] = t[k] / m.cooked * 100;
+    return o;
+  }
+  return { id: m.id, cs: m.name, brand: itemsTxt(m.items.length), set: true, ...t };
+}
+
+/* ---------------------------------------------------------------- pieces */
+function unitsOf(src, ref) {
+  const list = (S.units[fkey(src, ref)] || []).map(u => ({ ...u }));
+  if (src === 'meal') { const m = mealById(ref); if (m?.cooked) list.push({ n: 'celé jídlo', g: m.cooked, auto: true }); }
+  return list;
+}
+/** add or replace a piece; `old` = name of the piece being edited (rename keeps its place) */
+function setUnit(src, ref, n, g, old = null) {
+  const k = fkey(src, ref), a = S.units[k] || [];
+  const at = a.findIndex(u => u.n === (old ?? n));
+  const b = a.filter((u, i) => i === at || u.n !== n);
+  const j = b.findIndex(u => u.n === (old ?? n));
+  if (j >= 0) b[j] = { n, g }; else b.push({ n, g });
+  S.units[k] = b;
+  // a renamed piece keeps its shortcuts
+  if (old && old !== n) for (const q of S.quick) if (q.src === src && q.ref === ref && q.un === old) q.un = n;
+}
+function delUnit(src, ref, n) {
+  const k = fkey(src, ref);
+  S.units[k] = (S.units[k] || []).filter(u => u.n !== n);
+  if (!S.units[k].length) delete S.units[k];
+}
+/** Open Food Facts "serving_size" -> one piece. "1 plátek (15 g)" -> {n:'plátek', g:15}.
+    No gram/ml figure -> null (v1.0 read "1 slice" as 1 g). OFF values for drinks are per
+    100 ml, so ml is used like g. */
+function parseServing(raw) {
+  const s = String(raw || '').replace(/,/g, '.').trim();
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(g|ml)\b/i);
+  if (!m) return null;
+  const g = +m[1];
+  if (!(g > 0 && g < 2000)) return null;
+  let n = 'porce', cnt = 1;
+  const lead = s.match(/^(\d+(?:\.\d+)?)\s*([^\d()=]+?)\s*[(=]/);
+  if (lead && !/^(g|ml)\b/i.test(lead[2])) { cnt = +lead[1] || 1; n = lead[2]; }
+  else { const l2 = s.match(/^([^\d()=]+?)\s*[(=]/); if (l2) n = l2[1]; }
+  return { n: n.trim().toLowerCase().slice(0, 24) || 'porce', g: gr(g / cnt) };
+}
+
+/* ------------------------------------------------------------------ search */
+function search(qRaw, { meals = true } = {}) {
+  const q = fold(qRaw);
+  if (!q) return [];
+  const terms = q.split(' ').filter(Boolean);
+  const pool = [
+    ...(meals ? S.meals.map(m => ({ f: mealAsFood(m), src: 'meal', hay: fold(m.name) })) : []),
+    ...S.custom.map(f => ({ f, src: 'custom', hay: fold(f.cs) })),
+    ...FOODS.map(f => ({ f, src: 'db', hay: f.q }))
+  ];
+  // recent foods and shortcuts rank higher (KT does the same since 8.2.1)
+  const boost = new Set([...S.recent.map(r => fkey(r.src, r.ref)), ...S.quick.map(x => fkey(x.src, x.ref))]);
+  const out = [];
+  for (const it of pool) {
+    const hay = it.hay;
+    if (!terms.every(t => hay.includes(t))) continue;
+    // rank: whole-string prefix < word prefix < anywhere
+    let score = 3;
+    if (hay.startsWith(q)) score = 0;
+    else if (new RegExp('(^| )' + terms[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(hay)) score = 1;
+    if (it.src !== 'db') score -= 0.5;
+    // enough to lift a recent word match above an unused prefix match, not more
+    if (boost.has(fkey(it.src, it.f.id))) score -= 1.25;
+    out.push({ ...it, score, len: hay.length });
+  }
+  out.sort((a, b) => a.score - b.score || a.len - b.len);
+  return out.slice(0, 80);
+}
+
+/** foods eaten at this meal at least twice in the last 30 days, most frequent first */
+function frequent(meal, n = 6) {
+  const cnt = new Map();
+  for (let i = 0; i < 30; i++) {
+    for (const e of entriesOf(shiftDay(today(), -i))) {
+      if (e.meal !== meal) continue;
+      const k = fkey(e.src, e.ref); cnt.set(k, (cnt.get(k) || 0) + 1);
+    }
+  }
+  return [...cnt].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k]) => splitKey(k));
+}
+
+/* --------------------------------------------------------------- day totals */
+function entriesOf(d) { return S.log[d] || []; }
+function totals(d) {
+  const t = { kcal: 0, prot: 0, carb: 0, fat: 0, sat: 0, sug: 0, fib: 0, salt: 0 };
+  for (const e of entriesOf(d)) {
+    const s = scale(e.n, e.g);
+    for (const k in t) t[k] += s[k] || 0;
+  }
+  return t;
+}
+const amtTxt = e => e.u ? `${r1(e.cnt)}× ${e.u.n}` : `${r1(e.g)} g`;
+const entryLabel = e => e.u ? `${r1(e.cnt)}× ${e.u.n} · ${r0(e.g)} g` : `${r1(e.g)} g`;
+
+function pushRecent(src, ref) {
+  S.recent = [{ src, ref }, ...S.recent.filter(r => !(r.src === src && r.ref === ref))].slice(0, 20);
+}
+/** Write one entry into `d`. With merge, a same food + same piece in the same meal
+    is counted up instead (tap a shortcut twice = 2×). Returns { e, undo }. */
+function logEntry({ food, src, ref, g, meal, u = null, cnt = null, d = day }, merge = false, recent = true) {
+  const list = (S.log[d] ||= []);
+  if (merge) {
+    const ex = list.find(e => e.src === src && e.ref === ref && e.meal === meal && (e.u?.n ?? null) === (u?.n ?? null));
+    if (ex) {
+      const prev = { g: ex.g, cnt: ex.cnt };
+      if (u) { ex.cnt = r1((ex.cnt || 0) + cnt); ex.g = gr(ex.cnt * u.g); ex.u = { n: u.n, g: u.g }; }
+      else ex.g = gr(ex.g + g);
+      if (recent) pushRecent(src, ref);
+      return { e: ex, undo: () => { ex.g = prev.g; ex.cnt = prev.cnt; } };
+    }
+  }
+  const e = { k: uid(), name: food.cs, src, ref, g: gr(g), meal, n: nutriOf(food), ts: Date.now() };
+  if (u) { e.u = { n: u.n, g: u.g }; e.cnt = cnt; }
+  list.push(e);
+  if (recent) pushRecent(src, ref);
+  return { e, undo: () => { S.log[d] = (S.log[d] || []).filter(x => x !== e); if (!S.log[d].length) delete S.log[d]; } };
+}
+function removeEntries(d, list) {
+  const ks = new Set(list.map(e => e.k));
+  const before = S.log[d] || [];
+  const removed = before.filter(e => ks.has(e.k));
+  S.log[d] = before.filter(e => !ks.has(e.k));
+  if (!S.log[d].length) delete S.log[d];
+  return () => { S.log[d] = [...(S.log[d] || []), ...removed].sort((a, b) => a.ts - b.ts); };
+}
+/** copy entries into day `d` (meal = null keeps each entry's meal); keep = same keys (move) */
+function copyEntries(list, d, meal, keep = false) {
+  const now = Date.now();
+  const made = list.map((e, i) => ({ ...structuredClone(e), k: keep ? e.k : uid(), meal: meal || e.meal, ts: keep ? e.ts : now + i }));
+  (S.log[d] ||= []).push(...made);
+  const ks = new Set(made.map(e => e.k));
+  return () => { S.log[d] = (S.log[d] || []).filter(e => !ks.has(e.k)); if (!S.log[d].length) delete S.log[d]; };
+}
+
+/* ====================================================================== UI */
+let day = today(), shownToday = day;
+let tab = 'today';
+let addMeal = mealNow();       // which meal the Add view writes into
+let sel = null;                // Set of selected entry keys (Today multi-select)
+
+function go(t) {
+  tab = t;
+  if (t !== 'today' && sel) sel = null;
+  $$('.view').forEach(v => (v.hidden = v.id !== 'view-' + t));
+  $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  if (t === 'today') renderToday();
+  if (t === 'history') renderHistory();
+  if (t === 'settings') renderSettings();
+  if (t === 'add') {
+    renderAddHead(); renderChips(); renderResults(qIn.value.trim());
+    // with shortcuts on screen the keyboard would only cover them
+    if (!S.quick.length) setTimeout(() => $('#q').focus(), 60);
+  }
+}
+function rerender() {
+  if (tab === 'today') renderToday();
+  else if (tab === 'add') { renderAddHead(); renderChips(); renderResults(qIn.value.trim()); }
+  else if (tab === 'settings') renderSettings();
+  else if (tab === 'history') renderHistory();
+}
+const undoToast = (msg, undo) => toast(msg, { label: 'Zpět', fn: () => { undo(); save(); rerender(); } });
+
+$$('.tabs button').forEach(b => b.onclick = () => {
+  if (b.dataset.tab === 'add') addMeal = mealNow();
+  go(b.dataset.tab);
+});
+
+/* ---------------------------------------------------------------- TODAY */
+/** most recent day (within a week before `day`) on which this meal was logged */
+function lastMealDay(meal) {
+  for (let i = 1; i <= 7; i++) {
+    const d = shiftDay(day, -i);
+    const es = entriesOf(d).filter(e => e.meal === meal);
+    if (es.length) return { d, label: dayLabel(d).toLowerCase(), n: es.length, kcal: es.reduce((a, e) => a + e.n.kcal * e.g / 100, 0) };
+  }
+  return null;
+}
+
+function renderToday() {
+  $('#dayLabel').textContent = dayLabel(day);
+  $('#dayNext').style.visibility = day >= today() ? 'hidden' : 'visible';
+  renderNag();
+
+  const t = totals(day), g = S.goal;
+  const pct = g.kcal ? t.kcal / g.kcal : 0;
+  const C = 2 * Math.PI * 52;
+  const fg = $('#ringFg');
+  fg.style.strokeDashoffset = C * (1 - Math.min(pct, 1));
+  fg.classList.toggle('over', pct > 1.02);
+  $('#kcalNow').textContent = en(t.kcal);
+  $('#kcalGoal').textContent = `/ ${en(g.kcal)} ${EU()}`;
+
+  $('#macroBars').innerHTML = [
+    ['Bílkoviny', t.prot, g.prot, 'prot'],
+    ['Sacharidy', t.carb, g.carb, 'carb'],
+    ['Tuky', t.fat, g.fat, 'fat']
+  ].map(([n, v, goal, c]) => `
+    <div class="mac">
+      <div class="lbl"><span>${n}</span><b>${r0(v)}${goal ? ' / ' + r0(goal) : ''} g</b></div>
+      <div class="bar"><i style="width:${Math.min(100, goal ? v / goal * 100 : 0)}%;background:var(--${c})"></i></div>
+    </div>`).join('');
+
+  const list = entriesOf(day);
+  $('#meals').innerHTML = MEALS.map(m => {
+    const es = list.filter(e => e.meal === m.k);
+    const kc = es.reduce((a, e) => a + (e.n.kcal * e.g / 100), 0);
+    const again = !es.length && !sel ? lastMealDay(m.k) : null;
+    return `<div class="meal">
+      <div class="meal-h">${m.n}${es.length ? `<b>${en(kc)} ${EU()}</b><button class="mh-more" data-pick="${m.k}" aria-label="Vybrat položky">⋯</button>` : ''}</div>
+      <div class="meal-body">
+        ${es.map(e => `
+          <button class="entry${sel?.has(e.k) ? ' picked' : ''}" data-edit="${e.k}">
+            ${sel ? '<span class="ck"></span>' : ''}
+            <span class="nm"><b>${esc(e.name)}</b><small>${esc(entryLabel(e))}</small></span>
+            <span class="kc">${en(e.n.kcal * e.g / 100)}</span>
+          </button>`).join('')
+        || '<div class="empty">Zatím nic</div>'}
+        ${again ? `<button class="again" data-again="${m.k}" data-from="${again.d}">↺ Jako ${esc(again.label)} · ${itemsTxt(again.n)} · ${en(again.kcal)} ${EU()}</button>` : ''}
+        ${sel ? '' : `<button class="add-inline" data-meal="${m.k}">+ Přidat</button>`}
+      </div></div>`;
+  }).join('');
+
+  $('#pickTip').hidden = !list.length || !!sel || !!S.seen.pick;
+  $$('#meals [data-edit]').forEach(b => press(b, () => {
+    const k = b.dataset.edit;
+    if (sel) { sel.has(k) ? sel.delete(k) : sel.add(k); if (!sel.size) sel = null; renderToday(); }
+    else openEntry(k);
+  }, () => {
+    if (!S.seen.pick) { S.seen.pick = 1; save(); }
+    (sel ||= new Set()).add(b.dataset.edit); renderToday();
+  }));
+  $$('#meals [data-pick]').forEach(b => b.onclick = () => {
+    sel ||= new Set();
+    entriesOf(day).filter(e => e.meal === b.dataset.pick).forEach(e => sel.add(e.k));
+    renderToday();
+  });
+  $$('#meals [data-again]').forEach(b => b.onclick = () => copyMealFrom(b.dataset.from, b.dataset.again));
+  $$('#meals [data-meal]').forEach(b => b.onclick = () => { addMeal = b.dataset.meal; go('add'); });
+  renderSelBar();
+}
+
+function copyMealFrom(d, meal) {
+  const src = entriesOf(d).filter(e => e.meal === meal);
+  const undo = copyEntries(src, day, null);
+  save(); renderToday(); buzz(12);
+  undoToast(`Zkopírováno: ${itemsTxt(src.length)}`, undo);
+}
+
+$('#dayPrev').onclick = () => { sel = null; day = shiftDay(day, -1); renderToday(); };
+$('#dayNext').onclick = () => { if (day < today()) { sel = null; day = shiftDay(day, 1); renderToday(); } };
+$('#dayLabel').onclick = () => { sel = null; day = today(); renderToday(); };
+$('#fabAdd').onclick = () => { addMeal = mealNow(); go('add'); };
+
+/* a day that was open overnight must not keep logging into yesterday */
+function checkDay() {
+  const t = today();
+  if (t === shownToday) return;
+  if (day === shownToday) day = t;
+  shownToday = t; sel = null;
+  if (tab === 'today') renderToday();
+  if (tab === 'add') renderAddHead();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDay(); });
+addEventListener('focus', checkDay);
+setInterval(checkDay, 60000);
+
+/* ------------------------------------------------------- multi-select */
+function renderSelBar() {
+  const bar = $('#selBar');
+  bar.hidden = !sel;
+  $('#fabAdd').hidden = !!sel;
+  $('#view-today').classList.toggle('selecting', !!sel);
+  if (sel) $('#selN').textContent = `${sel.size} ${plural(sel.size, 'vybraná', 'vybrané', 'vybraných')}`;
+}
+const entryToItem = e => ({ src: e.src, ref: e.ref, name: e.name, g: e.g, n: { ...e.n }, ...(e.u ? { u: { ...e.u }, cnt: e.cnt } : {}) });
+
+$('#selBar').onclick = ev => {
+  const a = ev.target.closest('[data-act]')?.dataset.act;
+  if (!a) return;
+  if (a === 'x') { sel = null; return renderToday(); }
+  if (a === 'all') { sel = new Set(entriesOf(day).map(x => x.k)); return renderToday(); }
+  const picked = entriesOf(day).filter(x => sel?.has(x.k));
+  if (!picked.length) return;
+  if (a === 'copy' || a === 'move') return targetSheet(a, picked);
+  if (a === 'save') return mealSheet(null, picked.map(entryToItem), () => { sel = null; });
+  if (a === 'del') {
+    const undo = removeEntries(day, picked);
+    sel = null; save(); renderToday();
+    undoToast(`Smazáno: ${itemsTxt(picked.length)}`, undo);
+  }
+};
+
+function targetSheet(mode, picked) {
+  const T = today(), Y = shiftDay(T, -1);
+  let td = day !== T ? T : Y, tm = '', other = false;
+  const verb = mode === 'copy' ? 'Kopírovat' : 'Přesunout';
+  openSheet(`
+    <h2>${verb} ${itemsTxt(picked.length)}</h2>
+    <p class="sub">Vyberte den a jídlo.</p>
+    <div class="segs" style="grid-template-columns:repeat(3,1fr)">
+      <button data-td="${T}">Dnes</button><button data-td="${Y}">Včera</button><button data-td="other">Jiný den</button>
+    </div>
+    <div class="amt" id="tdOther" hidden><input id="tdDate" type="date" max="${T}" value="${td}" style="font-size:18px"></div>
+    <div class="segs" style="grid-template-columns:repeat(5,1fr)">
+      <button data-tm="">Stejné</button>${MEALS.map(m => `<button data-tm="${m.k}">${m.n}</button>`).join('')}
+    </div>
+    <button class="btn" id="tGo">${verb}</button>`);
+  const paint = () => {
+    $$('.sheet [data-td]').forEach(b => b.classList.toggle('on', other ? b.dataset.td === 'other' : b.dataset.td === td));
+    $('#tdOther').hidden = !other;
+    $$('.sheet [data-tm]').forEach(b => b.classList.toggle('on', b.dataset.tm === tm));
+  };
+  $$('.sheet [data-td]').forEach(b => b.onclick = () => {
+    other = b.dataset.td === 'other';
+    if (!other) td = b.dataset.td; else td = $('#tdDate').value || td;
+    paint();
+  });
+  $('#tdDate').onchange = e => { if (e.target.value) td = e.target.value; };
+  $$('.sheet [data-tm]').forEach(b => b.onclick = () => { tm = b.dataset.tm; paint(); });
+  paint();
+  $('#tGo').onclick = () => {
+    if (!td || td > T) return toast('Vyberte den');
+    if (mode === 'move' && td === day && !tm) return toast('Vyberte jiný den nebo jídlo');
+    let undo;
+    if (mode === 'copy') undo = copyEntries(picked, td, tm || null);
+    else { const u1 = removeEntries(day, picked); const u2 = copyEntries(picked, td, tm || null, true); undo = () => { u2(); u1(); }; }
+    sel = null; save(); closeSheet(); renderToday(); buzz(12);
+    undoToast(`${mode === 'copy' ? 'Zkopírováno' : 'Přesunuto'}: ${itemsTxt(picked.length)} → ${dayLabel(td)}${tm ? ', ' + mealName(tm) : ''}`, undo);
+  };
+}
+
+/* ------------------------------------------------------------ backups */
+function renderNag() {
+  const box = $('#nag');
+  const days = Object.keys(S.log).length;
+  const age = S.lastBackup ? Math.floor((Date.now() - S.lastBackup) / 864e5) : null;
+  const show = days >= 3 && (age === null || age >= 7) && !(S.nagSnooze > Date.now());
+  box.hidden = !show;
+  if (!show) return;
+  box.innerHTML = `<span>${age === null ? 'Deník zatím nemá zálohu.' : `Poslední záloha před ${age} dny.`}</span>
+    <button id="nagGo">Zálohovat</button><button id="nagX" aria-label="Připomenout později">×</button>`;
+  $('#nagGo').onclick = backup;
+  $('#nagX').onclick = () => { S.nagSnooze = Date.now() + 3 * 864e5; save(); renderNag(); };
+}
+/** Share the backup file (Drive, mail, …) where the phone supports it, else download it. */
+async function backup() {
+  const name = `kalorie-zaloha-${today()}.json`;
+  const json = JSON.stringify({ ...S, lastBackup: Date.now() }, null, 1);
+  const file = new File([json], name, { type: 'application/json' });
+  const done = how => { S.lastBackup = Date.now(); S.nagSnooze = 0; save(); rerender(); toast(how); };
+  // Chrome shares only a fixed list of file types and .json is not on it; .txt is.
+  // Import reads either.
+  const txt = new File([json], name.replace(/json$/, 'txt'), { type: 'text/plain' });
+  const shareable = [file, txt].find(f => navigator.canShare?.({ files: [f] }));
+  if (shareable) {
+    try { await navigator.share({ files: [shareable], title: 'Kalorie – záloha' }); return done('Záloha odeslána'); }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  done('Záloha stažena');
+}
+
+/* ----------------------------------------------------------------- ADD VIEW */
+function renderAddHead() {
+  $('#addTitle').textContent = day === today() ? 'Přidat jídlo' : `Přidat · ${dayLabel(day)}`;
+  $('#mealPick').innerHTML = MEALS.map(m => `<button data-am="${m.k}" class="${m.k === addMeal ? 'on' : ''}">${m.n}</button>`).join('');
+  $$('#mealPick button').forEach(b => b.onclick = () => {
+    addMeal = b.dataset.am; renderAddHead();
+    if (!qIn.value.trim()) renderResults('');
+  });
+}
+
+const resultRow = (f, src) => {
+  const tag = src === 'custom' ? '<span class="tag">vlastní</span>'
+    : src === 'off' ? '<span class="tag">produkt</span>'
+    : src === 'meal' ? `<span class="tag">${f.set ? 'jídlo' : 'recept'}</span>` : '';
+  const sub = src === 'db' ? (f.en || '') : (f.brand || '');
+  return `<button class="res" data-src="${src}" data-ref="${esc(f.id)}">
+      <span class="nm"><b>${esc(f.cs)}${tag}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+      <span class="kc">${en(f.kcal)} ${EU()}<br>${f.set ? 'celkem' : '/100 g'}</span>
+    </button>`;
+};
+
+function renderResults(q) {
+  const box = $('#results');
+  if (!q) { box.innerHTML = renderHome(); wireResults(); return; }
+  const hits = search(q);
+  box.innerHTML = hits.length
+    ? hits.map(h => resultRow(h.f, h.src)).join('') + '<div class="spacer"></div>'
+    : `<div class="empty">Nic nenalezeno.<br><br></div>
+       <button class="btn ghost" id="mkCustom">Vytvořit „${esc(q)}“ jako vlastní potravinu</button>`;
+  wireResults(q);
+}
+
+const TIP = '<p class="hint tip">Tip: v okně potraviny klepněte na „Vytvořit zkratku“. Zkratka se objeví nahoře a zapíše se jedním klepnutím (podržením ji upravíte).</p>';
+function renderHome() {
+  const used = new Set();
+  const rows = list => list.map(({ src, ref }) => {
+    const k = fkey(src, ref);
+    if (used.has(k)) return '';
+    const f = findFood(src, ref);
+    if (!f) return '';
+    used.add(k);
+    return resultRow(f, src);
+  }).filter(Boolean);
+  const sec = (title, items) => `<div class="meal-h" style="padding-left:2px">${esc(title)}</div>${items.join('')}`;
+  const secs = [];
+  const mine = rows(S.meals.map(m => ({ src: 'meal', ref: m.id })));
+  if (mine.length) secs.push(sec('Moje jídla', mine));
+  const fr = rows(frequent(addMeal));
+  if (fr.length) secs.push(sec(`Často – ${mealName(addMeal).toLowerCase()}`, fr));
+  const rc = rows(S.recent);
+  if (rc.length) secs.push(sec('Naposledy použité', rc));
+  if (!secs.length) return '<div class="empty">Začněte psát název potraviny<br>nebo naskenujte čárový kód.</div>' + TIP;
+  return secs.join('') + (S.quick.length ? '' : TIP) + '<div class="spacer"></div>';
+}
+
+function wireResults(q) {
+  $$('#results .res').forEach(b => b.onclick = () => {
+    const f = findFood(b.dataset.src, b.dataset.ref);
+    if (!f) return;
+    if (f.set) openSet(b.dataset.ref); else openAdd(f, b.dataset.src, b.dataset.ref);
+  });
+  const mk = $('#mkCustom');
+  if (mk) mk.onclick = () => customSheet(null, q);
+}
+
+const qIn = $('#q');
+let searchT;
+qIn.oninput = () => {
+  $('#qClear').hidden = !qIn.value;
+  clearTimeout(searchT);
+  searchT = setTimeout(() => renderResults(qIn.value.trim()), 110);
+};
+$('#qClear').onclick = () => { qIn.value = ''; $('#qClear').hidden = true; renderResults(''); qIn.focus(); };
+
+/* ------------------------------------------------------------- shortcuts */
+function quickInfo(q) {
+  if (q.src === 'meal' && !mealById(q.ref)?.cooked) { const m = mealById(q.ref); return m ? { name: m.name, amt: 'celé jídlo' } : null; }
+  const f = findFood(q.src, q.ref);
+  if (!f) return null;
+  if (q.un) return { name: f.cs, amt: `${r1(q.cnt)}× ${q.un}` };
+  return { name: f.cs, amt: q.g ? `${r1(q.g)} g` : '★ množství' };
+}
+function renderChips() {
+  $('#chips').innerHTML = S.quick.map(q => {
+    const i = quickInfo(q);
+    return i ? `<button class="chip" data-q="${q.k}"><b>${esc(i.name)}</b><small>${esc(i.amt)}</small></button>` : '';
+  }).join('');
+  $$('#chips .chip').forEach(b => {
+    const q = S.quick.find(x => x.k === b.dataset.q);
+    press(b, () => fireQuick(q), () => editQuick(q));
+  });
+}
+function fireQuick(q) {
+  if (q.src === 'meal' && !mealById(q.ref)?.cooked) return logSet(q.ref, addMeal);
+  const f = findFood(q.src, q.ref);
+  if (!f) return toast('Potravina už neexistuje');
+  let u = null, cnt = null, g = q.g;
+  if (q.un) {
+    u = unitsOf(q.src, q.ref).find(x => x.n === q.un);
+    if (!u) return openAdd(f, q.src, q.ref);
+    cnt = q.cnt; g = cnt * u.g;
+  }
+  if (!g) return openAdd(f, q.src, q.ref);          // v1 favourite: amount chosen each time
+  const r = logEntry({ food: f, src: q.src, ref: q.ref, g, meal: addMeal, u: u && { n: u.n, g: u.g }, cnt }, true);
+  save(); buzz(12); renderResults(qIn.value.trim());
+  undoToast(`${f.cs} · ${amtTxt(r.e)} → ${mealName(addMeal).toLowerCase()}`, r.undo);
+}
+function editQuick(q) {
+  if (q.src === 'meal' && !mealById(q.ref)?.cooked) return openSet(q.ref);
+  const f = findFood(q.src, q.ref);
+  if (!f) { S.quick = S.quick.filter(x => x !== q); save(); return renderChips(); }
+  openAdd(f, q.src, q.ref, null, q.un ? { un: q.un, cnt: q.cnt } : { un: null, g: q.g || undefined });
+}
+
+/* -------------------------------------------------------------- ADD SHEET */
+const sheetWrap = $('#sheetWrap'), sheetEl = $('#sheet');
+function closeSheet() { sheetWrap.hidden = true; sheetEl.innerHTML = ''; }
+sheetWrap.onclick = e => { if (e.target.dataset.close !== undefined) closeSheet(); };
+function openSheet(html) {
+  $('#toast').hidden = true;            // an undo toast would sit on the sheet's buttons
+  sheetEl.innerHTML = '<div class="grab"></div>' + html; sheetWrap.hidden = false; sheetEl.scrollTop = 0;
+}
+
+const nutriBoxes = s => {
+  const v = x => x == null ? '—' : r1(x);
+  return `
+      <div><b>${en(s.kcal)}</b><small>${EU()}</small></div>
+      <div class="p"><b>${v(s.prot)}</b><small>bílkoviny</small></div>
+      <div class="c"><b>${v(s.carb)}</b><small>sacharidy</small></div>
+      <div class="f"><b>${v(s.fat)}</b><small>tuky</small></div>`;
+};
+const UNIT_NAMES = ['plátek', 'kus', 'porce', 'krajíc', 'lžíce', 'lžička', 'hrnek', 'sklenice', 'balení'];
+
+/** Add/edit amount sheet. `existing` = entry key when editing.
+    opts: { un, cnt } or { un: null, g } to preselect a piece/amount (from a shortcut). */
+function openAdd(food, src, ref, existing, opts = {}) {
+  const n = nutriOf(food);
+  const ent = existing ? entriesOf(day).find(e => e.k === existing) : null;
+  let units = [];
+  const loadUnits = () => {
+    units = unitsOf(src, ref);
+    if (ent?.u && !units.some(u => u.n === ent.u.n)) units.push({ ...ent.u, gone: true });
+  };
+  loadUnits();
+  const firstUser = units.find(u => !u.auto && !u.gone);
+  let un = ent ? (ent.u?.n ?? null) : opts.un !== undefined ? opts.un : (firstUser?.n ?? null);
+  let val = ent ? (ent.u ? ent.cnt : ent.g) : un ? (opts.cnt || 1) : (opts.g || food.serving || 100);
+  let meal = ent ? ent.meal : addMeal;
+  const U = () => un ? units.find(u => u.n === un) : null;
+  const grams = () => un ? gr(val * (U()?.g || 0)) : val;
+
+  openSheet(`
+    <h2>${esc(food.cs)}</h2>
+    <p class="sub">${esc(food.brand || food.en || '')}${food.sci ? ' · <i>' + esc(food.sci) + '</i>' : ''}</p>
+    <div class="units" id="unitRow"></div>
+    <div id="uForm" hidden></div>
+    <div class="amt">
+      <button class="step" data-step="-1">−</button>
+      <input id="amt" type="number" inputmode="decimal" min="0" step="any">
+      <span class="unit" id="amtU">g</span>
+      <button class="step" data-step="1">+</button>
+    </div>
+    <p class="eq" id="eq"></p>
+    <div class="quick" id="presets"></div>
+
+    <div class="segs">${MEALS.map(m => `<button data-meal="${m.k}" class="${m.k === meal ? 'on' : ''}">${m.n}</button>`).join('')}</div>
+
+    <div class="nutri" id="nutri"></div>
+    <div class="detail" id="detail"></div>
+
+    <button class="btn" id="okBtn">${ent ? 'Uložit změnu' : 'Přidat do deníku'}</button>
+    <button class="btn ghost" id="quickBtn"></button>
+    ${ent ? '<button class="btn danger" id="delBtn">Odebrat ze dne</button>' : ''}
+  `);
+
+  const amt = $('#amt');
+  const qMatch = () => S.quick.find(x => x.src === src && x.ref === ref && (x.un ?? null) === (un ?? null));
+  const amtNow = () => un ? `${r1(val)}× ${un}` : `${r1(val)} g`;
+
+  const paint = () => {
+    const g = grams();
+    // pieces row
+    const cur = U();
+    $('#unitRow').innerHTML =
+      `<button data-un="" class="${!un ? 'on' : ''}">g</button>` +
+      units.map(u => `<button data-un="${esc(u.n)}" class="${u.n === un ? 'on' : ''}">${esc(u.n)} <small>${r1(u.g)} g</small></button>`).join('') +
+      '<button id="uAdd">+ kus</button>' +
+      (cur && !cur.auto && !cur.gone ? '<button id="uEdit" aria-label="Upravit kus">✎</button>' : '');
+    $$('#unitRow [data-un]').forEach(b => b.onclick = () => {
+      const next = b.dataset.un || null;
+      if (next === un) return;
+      if (next) { un = next; val = 1; } else { val = grams(); un = null; }
+      amt.value = r1(val); paint();
+    });
+    $('#uAdd').onclick = () => unitForm(null);
+    $('#uEdit')?.addEventListener('click', () => unitForm(U()));
+
+    $('#amtU').textContent = un || 'g';
+    $('#eq').textContent = un ? `= ${r1(g)} g` : '';
+    const presets = un ? [0.5, 1, 2, 3]
+      : [...new Set([food.serving, 50, 100, 150, 200].filter(Boolean))].sort((a, b) => a - b).slice(0, 4);
+    // four presets keep the row from wrapping on a narrow phone
+    $('#presets').innerHTML = presets.map(p => `<button data-set="${p}" class="${+p === +val ? 'on' : ''}">${un ? (p === 0.5 ? '½' : p) + '×' : p + ' g'}</button>`).join('');
+    $$('#presets button').forEach(b => b.onclick = () => { setV(+b.dataset.set); buzz(8); });
+
+    const s = scale(n, g);
+    const v = x => x == null ? '—' : r1(x);
+    $('#nutri').innerHTML = nutriBoxes(s);
+    $('#detail').innerHTML = [
+      ['z toho cukry', s.sug, 'g'], ['z toho nasycené MK', s.sat, 'g'],
+      ['vláknina', s.fib, 'g'], ['sůl', s.salt, 'g']
+    ].map(([l, val2, u]) => `<div class="row"><span>${l}</span><b>${v(val2)} ${u}</b></div>`).join('');
+
+    const ex = qMatch();
+    const same = ex && (un ? ex.cnt === val : ex.g === val);
+    $('#quickBtn').textContent = same ? '✕ Odebrat zkratku'
+      : ex ? `⚡ Změnit zkratku na ${amtNow()}` : `⚡ Vytvořit zkratku: ${amtNow()}`;
+  };
+  const setV = x => { val = Math.max(0, r1(x)); amt.value = val; paint(); };
+
+  function unitForm(edit) {
+    const box = $('#uForm');
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="card uform">
+        <label class="row"><span>Název</span><input id="uNm" type="text" list="uNames" value="${esc(edit?.n || '')}" placeholder="plátek" style="width:56%;text-align:left"></label>
+        <label class="row"><span>Počet kusů</span><input id="uCnt" type="number" inputmode="decimal" value="1"></label>
+        <label class="row"><span>Váží celkem</span><input id="uG" type="number" inputmode="decimal" value="${edit ? r1(edit.g) : ''}"><em>g</em></label>
+        <p class="hint" id="uHint">Zvažte víc kusů najednou, průměr bude přesnější.</p>
+        <datalist id="uNames">${UNIT_NAMES.map(x => `<option value="${x}">`).join('')}</datalist>
+        <div class="ubtns"><button class="btn" id="uSave">Uložit kus</button>
+          ${edit ? '<button class="btn danger" id="uDel">Smazat</button>' : ''}
+          <button class="btn ghost" id="uCancel">Zrušit</button></div>
+      </div>`;
+    const hint = () => {
+      const c = parseFloat($('#uCnt').value.replace(',', '.')), w = parseFloat($('#uG').value.replace(',', '.'));
+      if (c > 0 && w > 0) $('#uHint').textContent = `1 ${$('#uNm').value.trim() || 'kus'} = ${r1(w / c)} g`;
+    };
+    ['uNm', 'uCnt', 'uG'].forEach(id => $('#' + id).oninput = hint);
+    $(edit ? '#uG' : '#uNm').focus();
+    $('#uCancel').onclick = () => { box.hidden = true; box.innerHTML = ''; };
+    $('#uSave').onclick = () => {
+      const name = $('#uNm').value.trim() || 'kus';
+      const c = parseFloat($('#uCnt').value.replace(',', '.')), w = parseFloat($('#uG').value.replace(',', '.'));
+      if (!(c > 0 && w > 0)) return toast('Zadejte počet a váhu');
+      setUnit(src, ref, name, gr(w / c), edit?.n ?? null);
+      save(); loadUnits();
+      if (!edit || un === edit.n) { un = name; if (!edit) val = 1; }
+      amt.value = r1(val);
+      box.hidden = true; box.innerHTML = '';
+      paint(); toast(`Uloženo: 1 ${name} = ${r1(w / c)} g`);
+    };
+    $('#uDel')?.addEventListener('click', () => {
+      const g0 = grams();
+      delUnit(src, ref, edit.n); save(); loadUnits();
+      if (un === edit.n) { un = null; val = g0; amt.value = r1(val); }
+      box.hidden = true; box.innerHTML = '';
+      paint(); toast('Kus smazán');
+    });
+  }
+
+  amt.value = r1(val);
+  amt.oninput = () => { val = Math.max(0, +amt.value || 0); paint(); };
+  amt.onfocus = () => amt.select();
+  $$('.sheet .step').forEach(b => b.onclick = () => {
+    const d = +b.dataset.step;
+    if (un) setV(d < 0 ? (val > 1 ? val - 1 : 0.5) : (val < 1 ? 1 : val + 1));
+    else setV(val + d * 10);
+  });
+  $$('.segs button').forEach(b => b.onclick = () => {
+    meal = b.dataset.meal;
+    $$('.segs button').forEach(x => x.classList.toggle('on', x === b));
+  });
+  paint();
+
+  $('#okBtn').onclick = () => {
+    const g = grams();
+    if (!g) { toast('Zadejte množství'); return; }
+    const u = U(), uu = u ? { n: u.n, g: u.g } : null;
+    if (ent) {
+      ent.g = g; ent.meal = meal;
+      if (uu) { ent.u = uu; ent.cnt = val; } else { delete ent.u; delete ent.cnt; }
+    } else logEntry({ food, src, ref, g, meal, u: uu, cnt: uu ? val : null });
+    save(); closeSheet(); buzz(12);
+    toast(ent ? 'Upraveno' : `Přidáno – ${en(n.kcal * g / 100)} ${EU()}`);
+    go('today');
+  };
+
+  $('#delBtn')?.addEventListener('click', () => {
+    const undo = removeEntries(day, [ent]);
+    save(); closeSheet(); renderToday();
+    undoToast('Odebráno', undo);
+  });
+
+  $('#quickBtn').onclick = () => {
+    const ex = qMatch();
+    const same = ex && (un ? ex.cnt === val : ex.g === val);
+    if (same) { S.quick = S.quick.filter(x => x !== ex); toast('Zkratka odebrána'); }
+    else {
+      if (!grams()) return toast('Zadejte množství');
+      const amtFields = un ? { un, cnt: val } : { un: null, g: val };
+      if (ex) { delete ex.cnt; delete ex.g; Object.assign(ex, amtFields); toast('Zkratka změněna'); }
+      else { S.quick = [{ k: uid(), src, ref, ...amtFields }, ...S.quick].slice(0, 30); toast('Zkratka vytvořena'); }
+    }
+    save(); renderChips(); paint();
+  };
+}
+
+function openEntry(key) {
+  const e = entriesOf(day).find(x => x.k === key);
+  if (!e) return;
+  // rebuild a food-like object from the stored snapshot (survives DB changes)
+  const f = { id: e.ref, cs: e.name, ...e.n };
+  const live = findFood(e.src, e.ref);
+  if (live) { f.en = live.en; f.sci = live.sci; f.brand = live.brand; f.serving = live.serving; }
+  openAdd(f, e.src, e.ref, key);
+}
+
+/* ------------------------------------------------------- Moje jídla UI */
+const itLabel = it => it.u ? `${r1(it.cnt)}× ${it.u.n} · ${r0(it.g)} g` : `${r1(it.g)} g`;
+
+/** log every item of a set into `meal` of the open day, one undo for all */
+function logSet(id, meal) {
+  const m = mealById(id);
+  if (!m) return;
+  const undos = m.items.map(it => {
+    const live = it.src !== 'meal' && findFood(it.src, it.ref);
+    const food = live || { cs: it.name, ...it.n };
+    return logEntry({ food, src: it.src, ref: it.ref, g: it.g, meal, u: it.u || null, cnt: it.u ? it.cnt : null }, false, false).undo;
+  });
+  pushRecent('meal', id);
+  save(); buzz(12); rerender();
+  undoToast(`${m.name} → ${mealName(meal).toLowerCase()} (${en(mealTotals(m).kcal)} ${EU()})`, () => undos.reverse().forEach(f => f()));
+}
+
+function openSet(id) {
+  const m = mealById(id);
+  if (!m) return;
+  let meal = addMeal;
+  openSheet(`
+    <h2>${esc(m.name)}</h2>
+    <p class="sub">Moje jídlo · ${itemsTxt(m.items.length)}</p>
+    <div class="meal-body">${m.items.map(it => `
+      <div class="entry static"><span class="nm"><b>${esc(it.name)}</b><small>${esc(itLabel(it))}</small></span>
+        <span class="kc">${en(itemN(it).kcal * it.g / 100)}</span></div>`).join('')}</div>
+    <div class="segs">${MEALS.map(x => `<button data-meal="${x.k}" class="${x.k === meal ? 'on' : ''}">${x.n}</button>`).join('')}</div>
+    <div class="nutri">${nutriBoxes(mealTotals(m))}</div>
+    <button class="btn" id="setGo">Přidat vše do deníku</button>
+    <button class="btn ghost" id="quickBtn"></button>
+    <button class="btn ghost" id="setEdit">Upravit jídlo</button>`);
+  $$('.sheet .segs button').forEach(b => b.onclick = () => {
+    meal = b.dataset.meal;
+    $$('.sheet .segs button').forEach(x => x.classList.toggle('on', x === b));
+  });
+  const ex = () => S.quick.find(q => q.src === 'meal' && q.ref === id);
+  const paintQ = () => { $('#quickBtn').textContent = ex() ? '✕ Odebrat zkratku' : '⚡ Vytvořit zkratku'; };
+  paintQ();
+  $('#quickBtn').onclick = () => {
+    const e = ex();
+    S.quick = e ? S.quick.filter(q => q !== e) : [{ k: uid(), src: 'meal', ref: id, un: null, g: null }, ...S.quick].slice(0, 30);
+    save(); renderChips(); paintQ(); toast(e ? 'Zkratka odebrána' : 'Zkratka vytvořena');
+  };
+  $('#setGo').onclick = () => { closeSheet(); logSet(id, meal); go('today'); };
+  $('#setEdit').onclick = () => mealSheet(id);
+}
+
+/** editor for a Moje jídlo; `preset` = items taken from selected diary entries */
+function mealSheet(id, preset, onDone) {
+  const m0 = id ? mealById(id) : null;
+  const items = structuredClone(m0 ? m0.items : preset || []);
+  openSheet(`
+    <h2>${m0 ? 'Upravit jídlo' : 'Nové Moje jídlo'}</h2>
+    <p class="sub">Sadu potravin zapíšete jedním klepnutím. Když vyplníte hotovou váhu, stane se z jídla recept a zapisuje se po gramech nebo porcích.</p>
+    <div class="card" style="margin:0">
+      <label class="row"><span>Název</span><input id="mNm" type="text" value="${esc(m0?.name || '')}" placeholder="např. Snídaně všední" style="width:62%;text-align:left"></label>
+    </div>
+    <div class="items" id="mItems"></div>
+    <div class="searchbar" style="padding:10px 0 0"><input id="mQ" type="search" placeholder="Přidat surovinu…" autocomplete="off"></div>
+    <div class="mres" id="mRes"></div>
+    <div class="card" style="margin:12px 0 0">
+      <label class="row"><span>Hotová váha <small class="muted">(recept)</small></span><input id="mCook" type="number" inputmode="decimal" value="${m0?.cooked || ''}"><em>g</em></label>
+    </div>
+    <p class="hint" id="mTot"></p>
+    <button class="btn" id="mSave">Uložit jídlo</button>
+    ${m0 ? '<button class="btn danger" id="mDel">Smazat jídlo</button>' : ''}`);
+
+  const tot = () => {
+    const t = sumN(items.map(it => ({ n: itemN(it), g: it.g })));
+    const c = parseFloat($('#mCook').value.replace(',', '.'));
+    $('#mTot').innerHTML = items.length
+      ? `Celkem <strong>${en(t.kcal)} ${EU()}</strong> · B ${r0(t.prot)} / S ${r0(t.carb)} / T ${r0(t.fat)} g` +
+        (c > 0 ? ` · <strong>${en(t.kcal / c * 100)} ${EU()}</strong> na 100 g hotového` : '')
+      : 'Zatím žádné suroviny.';
+  };
+  const paintItems = () => {
+    const box = $('#mItems');
+    box.hidden = !items.length;
+    box.innerHTML = items.map((it, i) => `
+      <div class="it"><span class="nm">${esc(it.name)}<small>${it.u ? `${r1(it.cnt)}× ${esc(it.u.n)} · ` : ''}${en(itemN(it).kcal * it.g / 100)} ${EU()}</small></span>
+        <input type="number" inputmode="decimal" data-ig="${i}" value="${r1(it.g)}"><em>g</em>
+        <button data-ix="${i}" aria-label="Odebrat">×</button></div>`).join('');
+    $$('#mItems [data-ig]').forEach(inp => inp.onchange = () => {
+      const v = parseFloat(String(inp.value).replace(',', '.'));
+      const it = items[+inp.dataset.ig];
+      if (v > 0) { it.g = v; delete it.u; delete it.cnt; }
+      paintItems();
+    });
+    $$('#mItems [data-ix]').forEach(b => b.onclick = () => { items.splice(+b.dataset.ix, 1); paintItems(); });
+    tot();
+  };
+  paintItems();
+  $('#mCook').oninput = tot;
+
+  const mq = $('#mQ'), box = $('#mRes');
+  mq.oninput = () => {
+    const hits = search(mq.value.trim(), { meals: false }).slice(0, 20);
+    box.innerHTML = hits.map(h => resultRow(h.f, h.src)).join('');
+    $$('#mRes .res').forEach(b => b.onclick = () => {
+      const f = findFood(b.dataset.src, b.dataset.ref);
+      if (!f) return;
+      const u = unitsOf(b.dataset.src, b.dataset.ref).find(x => !x.auto);
+      items.push({ src: b.dataset.src, ref: b.dataset.ref, name: f.cs, g: u ? u.g : (f.serving || 100), n: nutriOf(f),
+        ...(u ? { u: { n: u.n, g: u.g }, cnt: 1 } : {}) });
+      mq.value = ''; box.innerHTML = '';
+      paintItems();
+    });
+  };
+
+  $('#mSave').onclick = () => {
+    const name = $('#mNm').value.trim();
+    if (!name) return toast('Zadejte název');
+    if (!items.length) return toast('Přidejte aspoň jednu surovinu');
+    const c = parseFloat($('#mCook').value.replace(',', '.'));
+    const rec = { id: m0 ? m0.id : 'm' + uid(), name, items, cooked: c > 0 ? c : null };
+    if (m0) Object.assign(m0, rec); else S.meals.push(rec);
+    onDone?.();
+    save(); closeSheet(); rerender(); toast('Jídlo uloženo');
+  };
+  $('#mDel')?.addEventListener('click', () => {
+    const i = S.meals.indexOf(m0);
+    const qs = S.quick.filter(q => q.src === 'meal' && q.ref === m0.id);
+    S.meals.splice(i, 1);
+    S.quick = S.quick.filter(q => !qs.includes(q));
+    save(); closeSheet(); rerender();
+    undoToast('Jídlo smazáno', () => { S.meals.splice(i, 0, m0); S.quick.push(...qs); });
+  });
+}
+
+/* ---------------------------------------------------------------- SCANNER */
+const scEl = $('#scanner'), video = $('#cam');
+let stream = null, scanning = false, detector = null;
+
+async function openScanner() {
+  if (!('BarcodeDetector' in window)) {
+    manualEntry('Tento prohlížeč neumí číst kódy z kamery. Zadejte kód ručně.');
+    return;
+  }
+  try {
+    detector ||= new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    video.srcObject = stream;
+    await video.play();
+    scEl.hidden = false; scanning = true;
+    $('#scanMsg').textContent = 'Namiřte na čárový kód';
+    const track = stream.getVideoTracks()[0];
+    if (track.getCapabilities?.().torch) {
+      const tb = $('#torchBtn'); tb.hidden = false;
+      let on = false;
+      tb.onclick = () => { on = !on; track.applyConstraints({ advanced: [{ torch: on }] }); };
+    }
+    tick();
+  } catch (e) {
+    manualEntry(e.name === 'NotAllowedError'
+      ? 'Přístup ke kameře byl odepřen. Povolte jej v nastavení stránky, nebo zadejte kód ručně.'
+      : 'Kameru se nepodařilo spustit. Zadejte kód ručně.');
+  }
+}
+
+function closeScanner() {
+  scanning = false; scEl.hidden = true;
+  stream?.getTracks().forEach(t => t.stop());
+  stream = null; video.srcObject = null;
+  $('#torchBtn').hidden = true;
+}
+
+async function tick() {
+  if (!scanning) return;
+  try {
+    const codes = await detector.detect(video);
+    if (codes.length) {
+      const code = codes[0].rawValue.replace(/\D/g, '');
+      if (code.length >= 8) { buzz(30); closeScanner(); handleBarcode(code); return; }
+    }
+  } catch {}
+  requestAnimationFrame(() => setTimeout(tick, 120));
+}
+
+$('#scanOpen').onclick = openScanner;
+$('#scanClose').onclick = closeScanner;
+$('#manualBtn').onclick = () => { closeScanner(); manualEntry(); };
+
+function manualEntry(note) {
+  openSheet(`
+    <h2>Čárový kód</h2>
+    <p class="sub">${esc(note || 'Zadejte číslice pod čárovým kódem.')}</p>
+    <div class="amt"><input id="codeIn" type="text" inputmode="numeric" placeholder="8594…" style="font-size:22px"></div>
+    <button class="btn" id="codeGo">Vyhledat</button>`);
+  $('#codeIn').focus();
+  $('#codeGo').onclick = () => {
+    const c = $('#codeIn').value.replace(/\D/g, '');
+    if (c.length < 8) { toast('Neplatný kód'); return; }
+    closeSheet(); handleBarcode(c);
+  };
+}
+
+async function handleBarcode(code) {
+  const cached = S.barcodes[code];
+  if (cached) {
+    if (cached.src === 'db') {
+      const f = findFood('db', cached.ref) || findFood('custom', cached.ref);
+      if (f) return openAdd(f, cached.srcKind || 'db', cached.ref);
+    }
+    if (cached.food) return openAdd(cached.food, 'off', code);
+  }
+  openSheet(`<h2>Hledám produkt…</h2><p class="sub">Kód ${esc(code)}</p>`);
+  try {
+    const r = await fetch(
+      `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json` +
+      '?fields=product_name,product_name_cs,brands,nutriments,serving_size,quantity',
+      { headers: { Accept: 'application/json' } });
+    const j = await r.json();
+    if (j.status !== 1 || !j.product) throw new Error('not found');
+    const f = fromOFF(j.product, code);
+    if (f.kcal == null) throw new Error('no nutrition');
+    S.barcodes[code] = { food: f, ts: Date.now() };
+    // the package's own portion becomes a piece ("plátek 15 g") the first time it is scanned
+    const sv = parseServing(j.product.serving_size);
+    if (sv && !S.units[fkey('off', code)]) S.units[fkey('off', code)] = [sv];
+    save();
+    openAdd(f, 'off', code);
+  } catch {
+    unknownBarcode(code);
+  }
+}
+
+/** Map an Open Food Facts product onto our per-100 g shape. */
+function fromOFF(p, code) {
+  const n = p.nutriments || {};
+  let kcal = n['energy-kcal_100g'];
+  if (kcal == null && n['energy_100g'] != null) kcal = n['energy_100g'] / 4.184;
+  const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+  const sv = parseServing(p.serving_size);
+  return {
+    id: code,
+    cs: (p.product_name_cs || p.product_name || 'Produkt ' + code).trim(),
+    brand: (p.brands || '').split(',')[0].trim(),
+    kcal: num(kcal), prot: num(n.proteins_100g), carb: num(n.carbohydrates_100g),
+    fat: num(n.fat_100g), sat: num(n['saturated-fat_100g']), sug: num(n.sugars_100g),
+    fib: num(n.fiber_100g), salt: num(n.salt_100g),
+    serving: sv ? Math.round(sv.g) || null : null
+  };
+}
+
+/** Product not in Open Food Facts → let the user attach it to a database food. */
+function unknownBarcode(code) {
+  openSheet(`
+    <h2>Produkt nenalezen</h2>
+    <p class="sub">Kód ${esc(code)} není v Open Food Facts (nebo jste offline).
+      Přiřaďte ho k položce z databáze – příště se načte i bez internetu.</p>
+    <div class="searchbar" style="padding:0 0 10px">
+      <input id="bcQ" type="search" placeholder="Hledat v databázi…" autocomplete="off">
+    </div>
+    <div id="bcRes" style="max-height:44vh;overflow-y:auto"></div>
+    <button class="btn ghost" id="bcCustom">Vytvořit vlastní potravinu</button>`);
+  const qi = $('#bcQ'), box = $('#bcRes');
+  qi.focus();
+  qi.oninput = () => {
+    const hits = search(qi.value.trim(), { meals: false }).slice(0, 25);
+    box.innerHTML = hits.map(h => resultRow(h.f, h.src)).join('');
+    $$('#bcRes .res').forEach(b => b.onclick = () => {
+      S.barcodes[code] = { src: 'db', srcKind: b.dataset.src, ref: b.dataset.ref, ts: Date.now() };
+      save();
+      const f = findFood(b.dataset.src, b.dataset.ref);
+      toast('Kód přiřazen');
+      openAdd(f, b.dataset.src, b.dataset.ref);
+    });
+  };
+  $('#bcCustom').onclick = () => customSheet(null, '', code);
+}
+
+/* -------------------------------------------------------- CUSTOM FOODS */
+function customSheet(existingId, presetName = '', linkCode = null) {
+  const f = existingId ? S.custom.find(x => x.id === existingId) : null;
+  const val = (k, d = '') => f && f[k] != null ? f[k] : d;
+  openSheet(`
+    <h2>${f ? 'Upravit potravinu' : 'Vlastní potravina'}</h2>
+    <p class="sub">Hodnoty zadejte na 100 g (jako na obalu).</p>
+    <div class="card" style="margin:0">
+      <label class="row"><span>Název</span><input id="cNm" type="text" value="${esc(val('cs', presetName))}" style="width:56%;text-align:left"></label>
+      <label class="row"><span>Energie</span><input id="cKcal" type="number" inputmode="decimal" value="${f && f.kcal != null ? en(f.kcal) : ''}"><em>${EU()}</em></label>
+      <label class="row"><span>Bílkoviny</span><input id="cProt" type="number" inputmode="decimal" value="${val('prot')}"><em>g</em></label>
+      <label class="row"><span>Sacharidy</span><input id="cCarb" type="number" inputmode="decimal" value="${val('carb')}"><em>g</em></label>
+      <label class="row"><span>z toho cukry</span><input id="cSug" type="number" inputmode="decimal" value="${val('sug')}"><em>g</em></label>
+      <label class="row"><span>Tuky</span><input id="cFat" type="number" inputmode="decimal" value="${val('fat')}"><em>g</em></label>
+      <label class="row"><span>z toho nasycené</span><input id="cSat" type="number" inputmode="decimal" value="${val('sat')}"><em>g</em></label>
+      <label class="row"><span>Vláknina</span><input id="cFib" type="number" inputmode="decimal" value="${val('fib')}"><em>g</em></label>
+      <label class="row"><span>Sůl</span><input id="cSalt" type="number" inputmode="decimal" value="${val('salt')}"><em>g</em></label>
+      <label class="row"><span>Porce</span><input id="cServ" type="number" inputmode="numeric" value="${val('serving')}"><em>g</em></label>
+    </div>
+    <button class="btn" id="cSave">Uložit</button>
+    ${f ? '<button class="btn danger" id="cDel">Smazat potravinu</button>' : ''}`);
+
+  $('#cSave').onclick = () => {
+    const nm = $('#cNm').value.trim();
+    const e0 = parseFloat(String($('#cKcal').value).replace(',', '.'));
+    if (!nm || !isFinite(e0)) { toast('Vyplňte název a energii'); return; }
+    const kcal = enIn(e0);
+    const gv = id => { const v = parseFloat($(id).value.replace(',', '.')); return isFinite(v) ? v : null; };
+    const rec = {
+      id: f ? f.id : 'c' + uid(), cs: nm, kcal,
+      prot: gv('#cProt') ?? 0, carb: gv('#cCarb') ?? 0, fat: gv('#cFat') ?? 0,
+      sug: gv('#cSug'), sat: gv('#cSat'), fib: gv('#cFib'), salt: gv('#cSalt'),
+      serving: gv('#cServ')
+    };
+    if (f) Object.assign(f, rec); else S.custom.push(rec);
+    if (linkCode) S.barcodes[linkCode] = { src: 'db', srcKind: 'custom', ref: rec.id, ts: Date.now() };
+    save(); closeSheet();
+    toast('Uloženo');
+    if (tab === 'settings') renderSettings(); else openAdd(rec, 'custom', rec.id);
+  };
+  $('#cDel')?.addEventListener('click', () => {
+    S.custom = S.custom.filter(x => x.id !== f.id);
+    save(); closeSheet(); renderSettings(); toast('Smazáno');
+  });
+}
+
+/* ---------------------------------------------------------------- HISTORY */
+function renderHistory() {
+  const days = Object.keys(S.log).filter(d => S.log[d].length).sort().reverse();
+  const last = [];
+  for (let i = 13; i >= 0; i--) { const d = shiftDay(today(), -i); last.push({ d, t: totals(d).kcal }); }
+  const max = Math.max(S.goal.kcal, ...last.map(x => x.t)) || 1;
+  const logged = last.filter(x => x.t > 0);
+  const avg = logged.length ? logged.reduce((a, x) => a + x.t, 0) / logged.length : 0;
+
+  $('#statCard').innerHTML = `
+    <h3>Posledních 14 dní</h3>
+    <div class="sparks">${last.map(x => `<i class="${x.t ? (x.t > S.goal.kcal * 1.02 ? 'over' : 'ok') : ''}"
+        style="height:${Math.max(2, x.t / max * 100)}%" title="${x.d}: ${en(x.t)} ${EU()}"></i>`).join('')}</div>
+    <p class="hint">Průměr zapsaných dní: <strong>${en(avg)} ${EU()}</strong>
+      ${avg ? `· ${avg > S.goal.kcal ? '+' : '−'}${en(Math.abs(avg - S.goal.kcal))} oproti cíli` : ''}</p>`;
+
+  $('#histList').innerHTML = days.length ? days.map(d => {
+    const t = totals(d), diff = t.kcal - S.goal.kcal;
+    return `<button class="hrow" data-day="${d}">
+      <span class="d">${dayLabel(d)}<small>${esc(d)} · ${entriesOf(d).length}× · B ${r0(t.prot)} / S ${r0(t.carb)} / T ${r0(t.fat)} g</small></span>
+      <span class="v">${en(t.kcal)}<small class="${diff > 0 ? 'neg' : 'pos'}">${diff > 0 ? '+' : '−'}${en(Math.abs(diff))}</small></span>
+    </button>`;
+  }).join('') : '<div class="empty">Zatím žádné zapsané dny.</div>';
+
+  $$('#histList [data-day]').forEach(b => b.onclick = () => { day = b.dataset.day; go('today'); });
+}
+
+/* --------------------------------------------------------------- SETTINGS */
+function renderSettings() {
+  const g = S.goal, p = S.profile;
+  $('#enUnit').value = S.energy;
+  $('#goalKcalU').textContent = EU();
+  $('#goalKcal').value = en(g.kcal); $('#goalProt').value = g.prot;
+  $('#goalCarb').value = g.carb; $('#goalFat').value = g.fat;
+  $('#pSex').value = p.sex; $('#pAge').value = p.age; $('#pHt').value = p.ht;
+  $('#pWt').value = p.wt; $('#pAct').value = p.act; $('#pGoal').value = p.adj;
+  splitLine(); tdeeLine();
+
+  $('#mealList').innerHTML = S.meals.map(m => `<button class="res" data-mid="${esc(m.id)}" style="margin-top:8px">
+      <span class="nm"><b>${esc(m.name)}</b><small>${m.cooked ? 'recept' : 'sada'} · ${itemsTxt(m.items.length)}</small></span>
+      <span class="kc">${en(mealTotals(m).kcal)} ${EU()}</span></button>`).join('');
+  $$('#mealList [data-mid]').forEach(b => b.onclick = () => mealSheet(b.dataset.mid));
+
+  $('#customList').innerHTML = S.custom.length
+    ? S.custom.map(f => `<button class="res" data-cid="${esc(f.id)}" style="margin-top:8px">
+        <span class="nm"><b>${esc(f.cs)}</b></span><span class="kc">${en(f.kcal)} ${EU()}</span></button>`).join('')
+    : '';
+  $$('#customList [data-cid]').forEach(b => b.onclick = () => customSheet(b.dataset.cid));
+
+  $('#bkLine').textContent = S.lastBackup
+    ? `Poslední záloha: ${new Date(S.lastBackup).toLocaleDateString('cs-CZ')}`
+    : 'Zatím žádná záloha.';
+  const dayCount = Object.keys(S.log).length;
+  const bytes = new Blob([JSON.stringify(S)]).size;
+  $('#dataStats').textContent =
+    `${dayCount} zapsaných dní · ${S.meals.length} jídel · ${S.custom.length} vlastních potravin · ${Object.keys(S.barcodes).length} kódů · ${(bytes / 1024).toFixed(1)} kB`;
+  $('#verLine').textContent = 'Kalorie 1.1 · ' + (FOODS.length || '…') + ' potravin načteno';
+}
+
+const splitLine = () => {
+  const g = S.goal, kc = (g.prot * 4 + g.carb * 4 + g.fat * 9);
+  $('#goalSplit').innerHTML = kc
+    ? `Makra dávají <strong>${en(kc)} ${EU()}</strong>${g.kcal ? ` (${r0(kc / g.kcal * 100)} % cíle)` : ''} · ` +
+      `B ${r0(g.prot * 4 / kc * 100)} % / S ${r0(g.carb * 4 / kc * 100)} % / T ${r0(g.fat * 9 / kc * 100)} %`
+    : '';
+};
+
+['goalKcal', 'goalProt', 'goalCarb', 'goalFat'].forEach(id => {
+  $('#' + id).onchange = e => {
+    const v = Math.max(0, +e.target.value || 0);
+    S.goal[id.replace('goal', '').toLowerCase()] = id === 'goalKcal' ? Math.round(enIn(v)) : v;
+    save(); splitLine();
+  };
+});
+$('#enUnit').onchange = e => { S.energy = e.target.value === 'kj' ? 'kj' : 'kcal'; save(); renderSettings(); };
+
+function tdee() {
+  const p = S.profile;
+  const bmr = 10 * (+p.wt) + 6.25 * (+p.ht) - 5 * (+p.age) + (p.sex === 'm' ? 5 : -161);
+  const maint = bmr * (+p.act);
+  return { bmr, maint, target: maint * (1 + (+p.adj)) };
+}
+function tdeeLine() {
+  const { bmr, maint, target } = tdee();
+  $('#tdeeOut').innerHTML = isFinite(target)
+    ? `Bazální metabolismus <strong>${en(bmr)}</strong> · udržení <strong>${en(maint)}</strong> · cíl <strong>${en(target)} ${EU()}</strong>`
+    : 'Doplňte údaje výše.';
+}
+['pSex', 'pAge', 'pHt', 'pWt', 'pAct', 'pGoal'].forEach(id => {
+  $('#' + id).onchange = e => {
+    const map = { pSex: 'sex', pAge: 'age', pHt: 'ht', pWt: 'wt', pAct: 'act', pGoal: 'adj' };
+    S.profile[map[id]] = e.target.value;
+    save(); tdeeLine();
+  };
+});
+$('#applyTdee').onclick = () => {
+  const { target } = tdee();
+  if (!isFinite(target)) return toast('Doplňte údaje');
+  S.goal.kcal = r0(target);
+  S.goal.prot = r0(1.8 * (+S.profile.wt));          // 1.8 g/kg
+  S.goal.fat = r0(target * 0.28 / 9);                // 28 % energie
+  S.goal.carb = r0(Math.max(0, (target - S.goal.prot * 4 - S.goal.fat * 9) / 4));
+  save(); renderSettings(); toast('Cíl nastaven');
+};
+
+$('#newCustom').onclick = () => customSheet(null);
+$('#newMeal').onclick = () => mealSheet(null);
+
+$('#expBtn').onclick = backup;
+$('#impBtn').onclick = () => $('#impFile').click();
+$('#impFile').onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    const j = JSON.parse(await file.text());
+    if (!j.log) throw new Error('bad');
+    if (!confirm('Nahradit současná data zálohou? Dnešní neuložené změny se ztratí.')) return;
+    S = migrate(Object.assign(structuredClone(DEFAULTS), j));
+    save(); renderSettings(); renderChips(); toast('Záloha obnovena');
+  } catch { toast('Soubor se nepodařilo načíst'); }
+  e.target.value = '';
+};
+
+/* Test/debug surface (used by tools/selftest.js). */
+window.KT = {
+  get S() { return S; }, get day() { return day; },
+  search, findFood, handleBarcode, fromOFF, parseServing, totals, save, today, checkDay,
+  skew: n => { skewDays = n; }, reload: () => { S = load(); }
+};
+
+/* -------------------------------------------------------------------- boot */
+dbReady.then(() => { renderToday(); renderChips(); renderResults(''); });
+renderToday();
+
+if ('serviceWorker' in navigator) {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
+// Android back button closes overlays (and the selection) before leaving the app
+const selBar = $('#selBar');
+history.replaceState({ v: 0 }, '');
+addEventListener('popstate', () => {
+  if (!scEl.hidden) { closeScanner(); history.pushState({ v: 1 }, ''); }
+  else if (!sheetWrap.hidden) { closeSheet(); history.pushState({ v: 1 }, ''); }
+  else if (sel) { sel = null; renderToday(); history.pushState({ v: 1 }, ''); }
+  else if (tab !== 'today') { go('today'); history.pushState({ v: 1 }, ''); }
+});
+const guard = new MutationObserver(() => {
+  if ((!sheetWrap.hidden || !scEl.hidden || !selBar.hidden) && history.state?.v !== 1) history.pushState({ v: 1 }, '');
+});
+guard.observe(sheetWrap, { attributes: true, attributeFilter: ['hidden'] });
+guard.observe(scEl, { attributes: true, attributeFilter: ['hidden'] });
+guard.observe(selBar, { attributes: true, attributeFilter: ['hidden'] });
+
+})();

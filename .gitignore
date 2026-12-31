@@ -1,0 +1,7 @@
+# private notes and old Netlify bundles stay on this machine
+PLAN.md
+*.zip
+.deploy/
+.deploy2/
+netlify.toml
+__pycache__/

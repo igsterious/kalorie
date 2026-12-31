@@ -1,0 +1,39 @@
+<!doctype html><meta charset="utf-8">
+<title>narrow</title>
+<style>
+ body{margin:0;background:#333;display:flex;gap:10px;font:12px system-ui;color:#fff}
+ figure{margin:0}
+ iframe{width:360px;height:740px;border:0;display:block;background:#000}
+ figcaption{padding:4px 2px}
+</style>
+<figure><iframe id="a" src="/tools/shot.html"></iframe><figcaption>Dnes @360</figcaption></figure>
+<figure><iframe id="b" src="/tools/shot.html"></iframe><figcaption>Sheet @360</figcaption></figure>
+<figure><iframe id="c" src="/tools/shot.html"></iframe><figcaption>Nastavení @360</figcaption></figure>
+<script>
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const overflow = w => [...w.document.querySelectorAll('*')]
+  .filter(el => el.getBoundingClientRect().right > w.innerWidth + 0.5)
+  .map(el => el.tagName + '.' + el.className + '#' + el.id).slice(0, 10);
+
+addEventListener('load', async () => {
+  await wait(1200);
+  const A = a.contentWindow, B = b.contentWindow, C = c.contentWindow;
+
+  // B: open the add sheet for a food
+  B.document.querySelector('.tabs button[data-tab="add"]').click();
+  const q = B.document.querySelector('#q');
+  q.value = 'jogurt bily'; q.dispatchEvent(new B.Event('input'));
+  await wait(400);
+  B.document.querySelector('#results .res')?.click();
+  await wait(200);
+
+  // C: settings
+  C.document.querySelector('.tabs button[data-tab="settings"]').click();
+  await wait(300);
+
+  const rep = { widthA: A.innerWidth, a: overflow(A), b: overflow(B), c: overflow(C) };
+  const pre = document.createElement('pre');
+  pre.textContent = 'RESULT:' + JSON.stringify(rep);
+  document.body.appendChild(pre);
+});
+</script>
