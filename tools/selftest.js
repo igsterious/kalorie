@@ -162,6 +162,7 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     await v11();
     await v12();
     await v13();
+    await v14();
     ok('no errors overall', errs.length === 0, errs.join(' | '));
 
     const fail = checks.filter(c => !c.pass);
@@ -637,6 +638,64 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
       ok('no table in the clipboard: says so', $('#toast').textContent.includes('není tabulka'), $('#toast').textContent);
       await closeSheet();
     } finally { delete navigator.clipboard; }
+  }
+
+  /* ================================================ v1.4: barcode reader for browsers without one */
+  // EAN bars drawn from the standard tables, so the reader is tested without anyone's photos
+  const EAN_L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
+  const EAN_R = EAN_L.map(x => [...x].map(c => c === '0' ? '1' : '0').join(''));
+  const EAN_G = EAN_R.map(x => [...x].reverse().join(''));
+  const PARITY = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL'];
+  const eanBits = code => {
+    const d = [...code].map(Number);
+    if (d.length === 8) return '101' + d.slice(0, 4).map(x => EAN_L[x]).join('') + '01010' + d.slice(4).map(x => EAN_R[x]).join('') + '101';
+    return '101' + d.slice(1, 7).map((x, i) => (PARITY[d[0]][i] === 'L' ? EAN_L : EAN_G)[x]).join('')
+      + '01010' + d.slice(7).map(x => EAN_R[x]).join('') + '101';
+  };
+  const drawEan = (code, m = 3) => {
+    const bits = eanBits(code), c = document.createElement('canvas');
+    c.width = (bits.length + 22) * m; c.height = 70 * m;
+    const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#000';
+    [...bits].forEach((b, i) => { if (b === '1') x.fillRect((i + 11) * m, 6 * m, m, 58 * m); });
+    return c;
+  };
+  /** the barcode as a phone sees it: on a coloured pack, tilted, slightly out of focus */
+  const onPack = (c, deg) => {
+    const p = document.createElement('canvas'); p.width = 1100; p.height = 760;
+    const x = p.getContext('2d');
+    x.fillStyle = '#c8402e'; x.fillRect(0, 0, p.width, p.height);
+    x.translate(550, 380); x.rotate(deg * Math.PI / 180); x.filter = 'blur(0.8px)';
+    x.drawImage(c, -c.width / 2, -c.height / 2);
+    return p;
+  };
+
+  async function v14() {
+    ok('test browser has no built-in reader (Firefox, like iPhone)', !('BarcodeDetector' in window));
+    const t0 = performance.now();
+    const det = await KT.zx();
+    ok('reader loads from vendor/zxing', !!det && typeof ZXingWASM === 'object', Math.round(performance.now() - t0) + ' ms');
+    for (const code of ['8595691060812', '4056489064176', '96385074']) {
+      const r = await det.detect(drawEan(code));
+      ok(`reads ${code.length === 8 ? 'EAN-8' : 'EAN-13'} ${code}`, r[0]?.rawValue === code, JSON.stringify(r));
+    }
+    // measured limit: tilt is fine to 25°, bars need ~3 px and only slight blur (see the scanner comment)
+    const r2 = await det.detect(onPack(drawEan('8595678418278', 3), 12));
+    ok('reads a tilted, slightly blurred code on a coloured pack', r2[0]?.rawValue === '8595678418278', JSON.stringify(r2));
+    const blank = document.createElement('canvas'); blank.width = 640; blank.height = 480;
+    ok('nothing on an empty frame', (await det.detect(blank)).length === 0);
+    ok('the app picks this reader here', (await KT.getDetector()) === det);
+
+    // the scanner itself, on Firefox's fake camera
+    await fresh(); await tab('add');
+    click('#scanOpen');
+    // the placeholder already says "Namiřte…": wait for the scanner to be shown and the reader ready
+    for (let i = 0; i < 50 && ($('#scanner').hidden || $('#scanMsg').textContent !== 'Namiřte na čárový kód'); i++) await wait(100);
+    ok('scanner opens with the camera', !$('#scanner').hidden && $('#cam').srcObject && $('#scanMsg').textContent === 'Namiřte na čárový kód',
+      $('#scanMsg').textContent + ' / hidden=' + $('#scanner').hidden + ' / sheet: ' + ($('#sheetWrap').hidden ? '-' : $('.sheet').textContent.slice(0, 90)));
+    await wait(600);                                   // a few frames through the reader
+    click('#scanClose'); await wait(60);
+    ok('scanner closes and frees the camera', $('#scanner').hidden && !$('#cam').srcObject);
   }
 
   addEventListener('load', () => run().catch(e => {

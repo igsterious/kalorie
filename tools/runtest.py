@@ -10,7 +10,9 @@ page_path = sys.argv[1] if len(sys.argv) > 1 else "tools/selftest.html"
 url = "http://127.0.0.1:8765/" + page_path
 
 with sync_playwright() as p:
-    b = p.firefox.launch(headless=True)
+    # a fake camera, so the scanner can be opened headless
+    b = p.firefox.launch(headless=True, firefox_user_prefs={
+        'media.navigator.streams.fake': True, 'media.navigator.permission.disabled': True})
     pg = b.new_page(viewport={"width": 412, "height": 900})
     logs = []
     pg.on("console", lambda m: logs.append(f"{m.type}: {m.text}"))

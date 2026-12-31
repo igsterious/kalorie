@@ -11,7 +11,9 @@ se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v tele
 - kruh denní energie + pruhy bílkovin, sacharidů a tuků proti cíli
 - vyhledávání bez diakritiky, česky i anglicky (`cesnek` → Česnek, `salmon` → Losos)
 - skenování čárových kódů kamerou → Open Food Facts; načtený produkt se uloží
-  do telefonu, takže podruhé funguje i offline
+  do telefonu, takže podruhé funguje i offline. Prohlížeče bez vlastní čtečky (všechny
+  na iPhonu) dostanou ZXing ve WebAssembly: `vendor/zxing`, ~1 MB, stáhne se jen tam
+  a jen při prvním skenu, pak funguje i offline
 - neznámý kód (nebo prázdný záznam v Open Food Facts) rovnou otevře formulář vlastní
   potraviny; kód se k ní uloží. Jde ho i **přiřadit k položce z databáze**
 - **kusy** u potravin (plátek, kus, porce…): zvážíš víc kusů najednou, appka spočítá průměr;
@@ -41,6 +43,7 @@ index.html  app.css  app.js      vlastní aplikace (bez frameworku, bez buildu)
 data/foods.json                  převedená databáze (313 kB)
 sw.js  manifest.webmanifest       offline režim + instalace na plochu
 icons/                            ikony; source.jpg → python tools/icon_from_image.py
+vendor/zxing/                     čtečka kódů pro iPhone (zxing-wasm 3.1.9, beze změn; viz README.txt)
 tools/                            převodník dat, generátor ikon, testy (běží jen lokálně)
 ```
 
@@ -64,8 +67,9 @@ repozitáře). Kamera (`getUserMedia`) potřebuje HTTPS, což Pages mají.
 2. menu (⋮) → **Přidat na plochu** / *Install app*
 3. při prvním skenu Chrome zeptá na přístup ke kameře → **Povolit**
 
-Na iPhonu: Safari → Sdílet → *Přidat na plochu*. Když prohlížeč neumí číst
-kódy z kamery (BarcodeDetector), appka nabídne ruční zadání kódu.
+Na iPhonu: Safari → Sdílet → *Přidat na plochu*. Safari nemá vlastní čtečku kódů
+(BarcodeDetector), proto appka při prvním skenu načte ZXing; kdyby se to nepovedlo
+(napoprvé bez internetu), nabídne ruční zadání kódu.
 
 Po prvním spuštění appka funguje i v letadlovém režimu; online musíš být jen
 při skenování kódu, který ještě nemáš uložený.
@@ -90,9 +94,10 @@ python -m http.server 8765          # v kořeni projektu
 ```
 
 - `python tools/runtest.py` — spustí `tools/selftest.html` v Playwright/Firefoxu:
-  176 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
+  186 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
   výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat,
-  formulář vlastní potraviny, neznámé kódy, vložení zkopírované tabulky)
+  formulář vlastní potraviny, neznámé kódy, vložení zkopírované tabulky,
+  čtečka ZXing na kreslených kódech a skener s falešnou kamerou)
 - `python tools/mkselftest.py` — po změně `index.html` znovu vytvoří `selftest.html`
 - `tools/bctest.html` — skutečné volání Open Food Facts + fallback pro neznámý kód
 - `tools/narrow.html` — kontrola rozvržení na 360 px
@@ -116,3 +121,6 @@ patří ÚZEI a platí pro ně
 Kdo je chce použít jinde, musí si je stáhnout přímo z nutridatabaze.cz.
 Aplikace uvádí zdroj podle čl. 6: *Na základě dat z NutriDatabaze.cz, verze
 11.26, ÚZEI, Praha*. Data z Open Food Facts (čárové kódy) jsou pod licencí ODbL.
+
+Čtečka kódů ve `vendor/zxing`: zxing-wasm (MIT) a zxing-cpp (Apache 2.0), licence jsou
+ve složce.

@@ -982,20 +982,69 @@ function mealSheet(id, preset, onDone) {
 /* ---------------------------------------------------------------- SCANNER */
 const scEl = $('#scanner'), video = $('#cam');
 let stream = null, scanning = false, detector = null;
+const NATIVE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'];
+
+/* Browsers without their own barcode reader (every iPhone browser: Safari's engine has none,
+   also Firefox) get ZXing compiled to WebAssembly (vendor/zxing, ~1 MB). It is loaded only
+   there, at the first scan; the service worker keeps it for offline use afterwards. */
+let zxing = null;
+function loadZXing() {
+  return zxing ||= new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = 'vendor/zxing/zxing-reader.js';
+    s.onload = ok;
+    s.onerror = () => fail(new Error('zxing script'));
+    document.head.appendChild(s);
+  }).then(() => ZXingWASM.prepareZXingModule({
+    overrides: {   // the library would fetch its .wasm from a public CDN: serve our own copy
+      locateFile: (path, prefix) => path.endsWith('.wasm') ? new URL('vendor/zxing/zxing_reader.wasm', document.baseURI).href : prefix + path
+    },
+    fireImmediately: true
+  })).catch(e => { zxing = null; e.zxing = true; throw e; });   // next scan tries again
+}
+const ZX_OPTS = { formats: ['EAN13', 'EAN8', 'UPCA', 'UPCE', 'Code128'], tryHarder: true, maxNumberOfSymbols: 1 };
+const zxCanvas = document.createElement('canvas');
+/** same shape as BarcodeDetector: detect(video or image) → [{ rawValue }]
+    ZXing needs bars about 3 px wide or more, so the camera runs at full HD for it and only the
+    middle band of the frame (where the aiming box is, full width) is read: as fast as 720p whole. */
+const zxDetector = {
+  async detect(src) {
+    const vid = !!src.videoWidth;
+    const w = src.videoWidth || src.naturalWidth || src.width, h = src.videoHeight || src.naturalHeight || src.height;
+    if (!w || !h) return [];
+    const bh = vid ? Math.round(h * 0.6) : h, by = Math.round((h - bh) / 2);
+    const k = Math.min(1, 1920 / Math.max(w, bh));
+    zxCanvas.width = Math.round(w * k); zxCanvas.height = Math.round(bh * k);
+    const ctx = zxCanvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(src, 0, by, w, bh, 0, 0, zxCanvas.width, zxCanvas.height);
+    const res = await ZXingWASM.readBarcodes(ctx.getImageData(0, 0, zxCanvas.width, zxCanvas.height), ZX_OPTS);
+    return res.filter(r => r.isValid && r.text).map(r => ({ rawValue: r.text, format: r.format }));
+  }
+};
+async function getDetector() {
+  if ('BarcodeDetector' in window) {
+    // some desktop browsers have the API but no retail formats: fall through to ZXing there
+    const ok = await BarcodeDetector.getSupportedFormats?.().then(f => f.includes('ean_13'), () => false) ?? true;
+    if (ok) return new BarcodeDetector({ formats: NATIVE_FORMATS });
+  }
+  await loadZXing();
+  return zxDetector;
+}
 
 async function openScanner() {
-  if (!('BarcodeDetector' in window)) {
-    manualEntry('Tento prohlížeč neumí číst kódy z kamery. Zadejte kód ručně.');
-    return;
-  }
   try {
-    detector ||= new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'] });
+    const det = detector ? Promise.resolve(detector) : getDetector();
+    det.catch(() => {});                 // handled below, after the camera
+    const hd = !('BarcodeDetector' in window);           // the ZXing path wants more pixels per bar
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: hd ? 1920 : 1280 }, height: { ideal: hd ? 1080 : 720 } }
     });
     video.srcObject = stream;
     await video.play();
     scEl.hidden = false; scanning = true;
+    $('#scanMsg').textContent = detector ? 'Namiřte na čárový kód' : 'Připravuji čtečku kódů…';
+    detector = await det;
+    if (!scanning) return;              // closed while the reader was loading
     $('#scanMsg').textContent = 'Namiřte na čárový kód';
     const track = stream.getVideoTracks()[0];
     if (track.getCapabilities?.().torch) {
@@ -1005,7 +1054,9 @@ async function openScanner() {
     }
     tick();
   } catch (e) {
-    manualEntry(e.name === 'NotAllowedError'
+    closeScanner();
+    manualEntry(e.zxing ? 'Čtečku kódů se nepodařilo načíst (bez internetu to napoprvé nejde). Zadejte kód ručně.'
+      : e.name === 'NotAllowedError'
       ? 'Přístup ke kameře byl odepřen. Povolte jej v nastavení stránky, nebo zadejte kód ručně.'
       : 'Kameru se nepodařilo spustit. Zadejte kód ručně.');
   }
@@ -1447,7 +1498,7 @@ function renderSettings() {
   const bytes = new Blob([JSON.stringify(S)]).size;
   $('#dataStats').textContent =
     `${dayCount} zapsaných dní · ${S.meals.length} jídel · ${S.custom.length} vlastních potravin · ${Object.keys(S.barcodes).length} kódů · ${(bytes / 1024).toFixed(1)} kB`;
-  $('#verLine').textContent = 'Kalorie 1.3 · ' + (FOODS.length || '…') + ' potravin načteno';
+  $('#verLine').textContent = 'Kalorie 1.4 · ' + (FOODS.length || '…') + ' potravin načteno';
 }
 
 const splitLine = () => {
@@ -1517,6 +1568,7 @@ $('#impFile').onchange = async e => {
 window.KT = {
   get S() { return S; }, get day() { return day; },
   search, findFood, handleBarcode, fromOFF, parseServing, parseLabel, totals, save, today, checkDay,
+  zx: () => loadZXing().then(() => zxDetector), getDetector,
   skew: n => { skewDays = n; }, reload: () => { S = load(); }
 };
 

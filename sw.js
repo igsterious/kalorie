@@ -1,5 +1,5 @@
 /* Offline shell. Bump CACHE when any asset below changes. */
-const CACHE = 'kalorie-v5';
+const CACHE = 'kalorie-v6';
 const ASSETS = [
   './', 'index.html', 'app.css', 'app.js', 'data/foods.json',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'
@@ -9,9 +9,22 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
 
+/* vendor/ (the ~1 MB barcode reader) is cached only on phones that needed it, at their first scan.
+   Carry it over to the new cache, so an update does not take scanning away while offline. */
+async function carryVendor(oldKeys) {
+  const now = await caches.open(CACHE);
+  for (const k of oldKeys) {
+    const old = await caches.open(k);
+    for (const req of await old.keys()) {
+      if (new URL(req.url).pathname.includes('/vendor/') && !(await now.match(req))) await now.put(req, await old.match(req));
+    }
+  }
+}
+
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys()
-    .then(ks => Promise.all(ks.filter(k => k.startsWith('kalorie-') && k !== CACHE).map(k => caches.delete(k))))
+    .then(ks => ks.filter(k => k.startsWith('kalorie-') && k !== CACHE))   // never touch other sites' caches
+    .then(old => carryVendor(old).catch(() => {}).then(() => Promise.all(old.map(k => caches.delete(k)))))
     .then(() => self.clients.claim()));
 });
 
