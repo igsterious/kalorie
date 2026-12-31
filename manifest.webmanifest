@@ -1,7 +1,7 @@
 {
   "name": "Kalorie – deník",
   "short_name": "Kalorie",
-  "description": "Kalorický deník s databází potravin MZe ČR a čtečkou čárových kódů. Data zůstávají v telefonu.",
+  "description": "Kalorický deník s daty NutriDatabaze.cz (ÚZEI) a čtečkou čárových kódů. Data zůstávají v telefonu.",
   "lang": "cs",
   "start_url": ".",
   "scope": ".",

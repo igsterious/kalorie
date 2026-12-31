@@ -1,5 +1,5 @@
 /* Kalorie — offline calorie tracker
-   Data: NutriDatabáze v11.26 (MZe ČR) bundled locally + Open Food Facts for barcodes.
+   Data: NutriDatabaze.cz v11.26 (ÚZEI, Praha) bundled locally + Open Food Facts for barcodes.
    Everything the user logs stays in localStorage on this device. */
 (() => {
 'use strict';

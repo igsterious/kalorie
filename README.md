@@ -1,7 +1,7 @@
 # Kalorie — kalorický deník (PWA)
 
-Offline kalorický deník pro telefon. Databáze potravin **NutriDatabáze v11.26**
-(Ministerstvo zemědělství ČR, 1136 položek) je součástí aplikace, čárové kódy
+Offline kalorický deník pro telefon. Potraviny: *Na základě dat z [NutriDatabaze.cz](http://www.nutridatabaze.cz/),
+verze 11.26, ÚZEI, Praha* (1136 položek, součástí aplikace), čárové kódy
 se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v telefonu**
 (localStorage) — nikam se neodesílají, není potřeba žádný účet.
 
@@ -66,7 +66,7 @@ při skenování kódu, který ještě nemáš uložený.
 
 ## Aktualizace databáze
 
-Až MZe vydá novou verzi CSV:
+Až ÚZEI vydá novou verzi exportu (stahuje se po registraci na nutridatabaze.cz):
 
 ```bash
 python tools/convert.py cesta/k/NutriDatabaze-vXX-data-export.csv data/foods.json
@@ -98,5 +98,5 @@ Výsledek se vypíše do stránky jako `RESULT:{…}`.
 - Některé položky nemají změřené všechny živiny (chybí nasycené MK u 115,
   cukry u 178, sůl u 24 potravin) — v detailu se zobrazí `—` a do denního
   součtu se počítají jako nula.
-- Databáze MZe **neobsahuje čárové kódy** — jsou to obecné potraviny, ne
+- NutriDatabáze **neobsahuje čárové kódy** — jsou to obecné potraviny, ne
   konkrétní produkty. Proto skener míří do Open Food Facts a kódy si pamatuje.
