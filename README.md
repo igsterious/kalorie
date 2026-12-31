@@ -12,7 +12,8 @@ se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v tele
 - vyhledávání bez diakritiky, česky i anglicky (`cesnek` → Česnek, `salmon` → Losos)
 - skenování čárových kódů kamerou → Open Food Facts; načtený produkt se uloží
   do telefonu, takže podruhé funguje i offline
-- neznámý kód lze **přiřadit k položce z databáze** nebo k vlastní potravině
+- neznámý kód (nebo prázdný záznam v Open Food Facts) rovnou otevře formulář vlastní
+  potraviny; kód se k ní uloží. Jde ho i **přiřadit k položce z databáze**
 - **kusy** u potravin (plátek, kus, porce…): zvážíš víc kusů najednou, appka spočítá průměr;
   porce z obalu naskenovaného produktu se uloží jako kus sama
 - **zkratky**: potravina + množství, zapíše se jedním klepnutím, další klepnutí = 2×,
@@ -21,7 +22,9 @@ se dohledávají v Open Food Facts. **Všechna zapsaná data zůstávají v tele
 - **výběr více položek** (podržet): kopírovat na jiný den/jídlo, přesunout, smazat, uložit jako jídlo
 - **↺ Jako včera**: zkopíruje celé jídlo z posledního dne
 - v přehledu přidávání: Moje jídla, „Často – oběd“, naposledy použité; nedávné výš ve vyhledávání
-- vlastní potraviny (hodnoty na 100 g)
+- **vlastní potraviny**: pole v pořadí jako na každém obalu v EU, desetinná čárka i tečka,
+  energie v kJ nebo kcal, kontrola opsaných hodnot (energie vs. živiny, cukry vs. sacharidy);
+  rozepsaný formulář přežije omylem zavřené okno; „Vytvořit…“ je i pod výsledky hledání
 - přepínač **kJ / kcal**
 - výpočet potřeby energie (Mifflin–St Jeor) a automatické rozdělení maker
 - historie 14 dní + přehled všech zapsaných dnů
@@ -73,7 +76,7 @@ python tools/convert.py cesta/k/NutriDatabaze-vXX-data-export.csv data/foods.jso
 ```
 
 Skript čte **cp1250** a opravuje čísla zapsaná s desetinnou čárkou.
-Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v3` → `v4`).
+Pak zvyš `CACHE` v `sw.js` (např. `kalorie-v4` → `v5`).
 
 ## Testy
 
@@ -84,8 +87,9 @@ python -m http.server 8765          # v kořeni projektu
 ```
 
 - `python tools/runtest.py` — spustí `tools/selftest.html` v Playwright/Firefoxu:
-  112 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
-  výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat)
+  146 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
+  výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat,
+  formulář vlastní potraviny a neznámé kódy)
 - `python tools/mkselftest.py` — po změně `index.html` znovu vytvoří `selftest.html`
 - `tools/bctest.html` — skutečné volání Open Food Facts + fallback pro neznámý kód
 - `tools/narrow.html` — kontrola rozvržení na 360 px

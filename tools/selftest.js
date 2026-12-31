@@ -160,6 +160,7 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     ok('closed sheet releases taps', !inOverlay(topAt(innerWidth / 2, innerHeight / 2)));
 
     await v11();
+    await v12();
     ok('no errors overall', errs.length === 0, errs.join(' | '));
 
     const fail = checks.filter(c => !c.pass);
@@ -426,6 +427,117 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
 
     const shown = $$('[hidden]').filter(el => getComputedStyle(el).display !== 'none').map(el => el.id || el.className);
     ok('v1.1: no [hidden] element is displayed', shown.length === 0, shown.join(' | '));
+  }
+
+  /* ================================================ v1.2: adding a new food */
+  /** type a value the way a finger does: input while typing, change when the field is left */
+  const typing = (sel, v) => { const el = $(sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+  const type = (sel, v) => { typing(sel, v); $(sel).dispatchEvent(new Event('change', { bubbles: true })); };
+  const enter = sel => $(sel).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+
+  async function v12() {
+    await fresh();
+    await tab('settings'); click('#newCustom'); await wait(60);
+    const ids = $$('#cForm input').map(i => i.id).join();
+    ok('form follows the label order', ids === 'cNm,cKcal,cFat,cSat,cCarb,cSug,cFib,cProt,cSalt,cServ', ids);
+    ok('number fields are text + decimal keypad', $$('#cForm input').slice(1).every(i => i.type === 'text' && i.inputMode === 'decimal'));
+    ok('name field focused on open', document.activeElement === $('#cNm'), document.activeElement?.id);
+    enter('#cNm');
+    ok('Enter moves to energy', document.activeElement === $('#cKcal'), document.activeElement?.id);
+    enter('#cSalt');
+    ok('Enter on salt moves to portion', document.activeElement === $('#cServ'), document.activeElement?.id);
+
+    // the kiwi label from the photo, typed the way it is printed
+    const kiwi = { cNm: 'Kiwi plátky', cKcal: '343', cFat: '2,8', cSat: '0,1', cCarb: '65', cSug: '50', cFib: '17', cProt: '6,1', cSalt: '0' };
+    for (const [id, val] of Object.entries(kiwi)) type('#' + id, val);
+    ok('consistent label: no warning', $('#cChk').hidden, $('#cChk').textContent);
+    typing('#cProt', '61');
+    ok('no warning while still typing', $('#cChk').hidden);
+    type('#cProt', '61');
+    ok('slip 61 for 6,1 is flagged', !$('#cChk').hidden && $('#cChk').textContent.includes('Z živin vychází asi 563 kcal'), $('#cChk').textContent);
+    typing('#cProt', '6,1');
+    ok('warning clears as soon as it is fixed', $('#cChk').hidden);
+    type('#cSug', '70');
+    type('#cSug', '50'); type('#cFib', '170');
+    ok('over 100 g names the field', $('#cChk').textContent.includes('Vláknina 170 g'), $('#cChk').textContent);
+    type('#cFib', '17'); type('#cSug', '70');
+    ok('sugars above carbs flagged', $('#cChk').textContent.includes('Cukry'), $('#cChk').textContent);
+    type('#cSug', '50');
+    type('#cKcal', '1447');
+    ok('kJ typed as kcal: offer to switch', $('#cChk').textContent.includes('odpovídá spíš kJ') && !!$('#cSwap'), $('#cChk').textContent);
+    click('#cSwap'); await wait(20);
+    ok('switched to kJ, warning gone', $('#cEU').textContent === 'kJ' && $('#cChk').hidden);
+
+    // an accidental tap outside keeps what was typed
+    await closeSheet();
+    click('#newCustom'); await wait(60);
+    ok('draft back after accidental close', $('#cFat').value === '2,8' && $('#cKcal').value === '1447' && $('#cEU').textContent === 'kJ',
+      $('#cFat').value + ' ' + $('#cKcal').value + ' ' + $('#cEU').textContent);
+    type('#cSalt', '< 0,19');
+    type('#cServ', 'abc');
+    click('#cSave'); await wait(60);
+    ok('junk refused and marked', $('#cServ').classList.contains('bad') && KT.S.custom.length === 0);
+    type('#cServ', '25 g');
+    ok('mark goes once corrected', !$('#cServ').classList.contains('bad'));
+    click('#cSave'); await wait(100);
+    const c = store().custom[0];
+    ok('saved with decimal commas', c && c.fat === 2.8 && c.sat === 0.1 && c.prot === 6.1 && c.salt === 0.19 && c.serving === 25 && c.fib === 17, JSON.stringify(c));
+    ok('kJ stored as kcal (1447 kJ = 345.8 kcal)', c && c.kcal === 345.8, c && c.kcal);
+    await tab('settings');
+    click('#newCustom'); await wait(60);
+    ok('no stale draft after saving', $('#cNm').value === '' && $('#cFat').value === '' && $('#cEU').textContent === 'kcal');
+    await closeSheet();
+    $(`#customList [data-cid="${c.id}"]`).click(); await wait(60);
+    ok('editing shows commas and kcal', $('#cFat').value === '2,8' && $('#cKcal').value === '346' && $('#cNm').value === 'Kiwi plátky',
+      $('#cFat').value + ' ' + $('#cKcal').value);
+    await closeSheet();
+
+    // search: own food offered with and without hits, name carried over
+    await tab('add'); input('#q', 'mango lidl'); await wait(250);
+    ok('no hits: create offered', !!$('#mkCustom'));
+    input('#q', 'jahody'); await wait(250);
+    ok('hits: create still offered', $$('#results .res').length > 0 && !!$('#mkCustom'));
+    click('#mkCustom'); await wait(60);
+    ok('name from search, capitalised, cursor on energy', $('#cNm').value === 'Jahody' && document.activeElement === $('#cKcal'),
+      $('#cNm').value + ' / ' + document.activeElement?.id);
+    await closeSheet();
+
+    // barcodes: an empty Open Food Facts record and an unknown code both open the form at once
+    const realFetch = window.fetch;
+    const fake = body => { window.fetch = async () => new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } }); };
+    try {
+      fake({ status: 1, product: { product_name: '', nutriments: {} } });
+      await KT.handleBarcode('4056489064176'); await wait(60);
+      ok('empty OFF record: says so', ($('.sheet .note')?.textContent || '').includes('bez nutričních hodnot'), $('.sheet .note')?.textContent);
+      ok('…with the form already open', !!$('#cForm') && document.activeElement === $('#cNm'));
+      // the Lidl label from the photo
+      for (const [id, val] of Object.entries({ cNm: 'Lidl test', cKcal: '385', cFat: '3,9', cSat: '1,2', cCarb: '75,4', cSug: '43,4', cProt: '11,4', cSalt: '0,12' })) type('#' + id, val);
+      ok('Lidl label passes the check', $('#cChk').hidden, $('#cChk').textContent);
+      click('#cSave'); await wait(120);
+      const lid = store().custom.find(x => x.cs === 'Lidl test');
+      ok('barcode linked to the new food', !!lid && store().barcodes['4056489064176']?.ref === lid.id, JSON.stringify(store().barcodes));
+      ok('add sheet opens for it', !$('#sheetWrap').hidden && !!$('#amt'));
+      await closeSheet();
+      window.fetch = async () => { throw new Error('offline'); };
+      await KT.handleBarcode('4056489064176'); await wait(60);
+      ok('next scan opens it, even offline', !!$('#amt') && $('.sheet').textContent.includes('Lidl test'));
+      await closeSheet();
+      fake({ status: 1, product: { product_name: 'Mango sušené', nutriments: {} } });
+      await KT.handleBarcode('111'); await wait(60);
+      ok('empty record: its name prefilled', $('#cNm').value === 'Mango sušené' && document.activeElement === $('#cKcal'), $('#cNm').value);
+      await closeSheet();
+      fake({ status: 0, status_verbose: 'product not found' });
+      await KT.handleBarcode('8595678418278'); await wait(60);
+      ok('unknown code: form opens at once', !!$('#cForm') && ($('.sheet .note')?.textContent || '').includes('není v Open Food Facts'));
+      click('#cLink'); await wait(60);
+      ok('…with a way to pick a database food', !!$('#bcQ') && $('.sheet h2').textContent.includes('Přiřadit'));
+      click('#bcCustom'); await wait(60);
+      ok('…and back to the form', !!$('#cForm'));
+      await closeSheet();
+    } finally { window.fetch = realFetch; }
+
+    const shown = $$('[hidden]').filter(el => getComputedStyle(el).display !== 'none').map(el => el.id || el.className);
+    ok('v1.2: no [hidden] element is displayed', shown.length === 0, shown.join(' | '));
   }
 
   addEventListener('load', () => run().catch(e => {

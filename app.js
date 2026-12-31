@@ -555,10 +555,11 @@ function renderResults(q) {
   const box = $('#results');
   if (!q) { box.innerHTML = renderHome(); wireResults(); return; }
   const hits = search(q);
+  // offered under the hits too: the database often has "mango" but not the bag in your hand
+  const mk = `<button class="btn ghost" id="mkCustom">+ Vytvořit „${esc(q)}“ jako vlastní potravinu</button>`;
   box.innerHTML = hits.length
-    ? hits.map(h => resultRow(h.f, h.src)).join('') + (hits.some(h => h.src === 'db') ? CREDIT : '') + '<div class="spacer"></div>'
-    : `<div class="empty">Nic nenalezeno.<br><br></div>
-       <button class="btn ghost" id="mkCustom">Vytvořit „${esc(q)}“ jako vlastní potravinu</button>`;
+    ? hits.map(h => resultRow(h.f, h.src)).join('') + mk + (hits.some(h => h.src === 'db') ? CREDIT : '') + '<div class="spacer"></div>'
+    : `<div class="empty">Nic nenalezeno.<br><br></div>${mk}`;
   wireResults(q);
 }
 
@@ -1057,24 +1058,28 @@ async function handleBarcode(code) {
     if (cached.food) return openAdd(cached.food, 'off', code);
   }
   openSheet(`<h2>Hledám produkt…</h2><p class="sub">Kód ${esc(code)}</p>`);
+  let p = null;
   try {
     const r = await fetch(
       `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json` +
       '?fields=product_name,product_name_cs,brands,nutriments,serving_size,quantity',
       { headers: { Accept: 'application/json' } });
     const j = await r.json();
-    if (j.status !== 1 || !j.product) throw new Error('not found');
-    const f = fromOFF(j.product, code);
-    if (f.kcal == null) throw new Error('no nutrition');
-    S.barcodes[code] = { food: f, ts: Date.now() };
-    // the package's own portion becomes a piece ("plátek 15 g") the first time it is scanned
-    const sv = parseServing(j.product.serving_size);
-    if (sv && !S.units[fkey('off', code)]) S.units[fkey('off', code)] = [sv];
-    save();
-    openAdd(f, 'off', code);
-  } catch {
-    unknownBarcode(code);
-  }
+    if (j.status === 1 && j.product) p = j.product;
+  } catch { /* offline, blocked or not JSON: same as not found */ }
+  const later = 'Opište hodnoty z obalu – příště se produkt načte sám, i bez internetu.';
+  if (!p) return customSheet(null, '', code,
+    `Kód ${esc(code)} není v Open Food Facts (nebo jste offline). ${later}`);
+  const f = fromOFF(p, code);
+  // a record with a name but no numbers (seen with Lidl products): say so, and go straight to the form
+  if (f.kcal == null) return customSheet(null, (p.product_name_cs || p.product_name || '').trim(), code,
+    `Produkt je v databázi Open Food Facts, ale bez nutričních hodnot. ${later}`);
+  S.barcodes[code] = { food: f, ts: Date.now() };
+  // the package's own portion becomes a piece ("plátek 15 g") the first time it is scanned
+  const sv = parseServing(p.serving_size);
+  if (sv && !S.units[fkey('off', code)]) S.units[fkey('off', code)] = [sv];
+  save();
+  openAdd(f, 'off', code);
 }
 
 /** Map an Open Food Facts product onto our per-100 g shape. */
@@ -1095,17 +1100,16 @@ function fromOFF(p, code) {
   };
 }
 
-/** Product not in Open Food Facts → let the user attach it to a database food. */
-function unknownBarcode(code) {
+/** A barcode without data, attached to a database food instead of typing the label. */
+function linkSheet(code) {
   openSheet(`
-    <h2>Produkt nenalezen</h2>
-    <p class="sub">Kód ${esc(code)} není v Open Food Facts (nebo jste offline).
-      Přiřaďte ho k položce z databáze – příště se načte i bez internetu.</p>
+    <h2>Přiřadit kód k potravině</h2>
+    <p class="sub">Kód ${esc(code)} – vyberte potravinu z databáze. Příště se načte sama, i bez internetu.</p>
     <div class="searchbar" style="padding:0 0 10px">
       <input id="bcQ" type="search" placeholder="Hledat v databázi…" autocomplete="off">
     </div>
     <div id="bcRes" style="max-height:44vh;overflow-y:auto"></div>
-    <button class="btn ghost" id="bcCustom">Vytvořit vlastní potravinu</button>`);
+    <button class="btn ghost" id="bcCustom">Zpět – opsat hodnoty z obalu</button>`);
   const qi = $('#bcQ'), box = $('#bcRes');
   qi.focus();
   qi.oninput = () => {
@@ -1123,41 +1127,134 @@ function unknownBarcode(code) {
 }
 
 /* -------------------------------------------------------- CUSTOM FOODS */
-function customSheet(existingId, presetName = '', linkCode = null) {
+/* Rows in the order every EU nutrition label prints them (Reg. 1169/2011, Annex XV),
+   so a label is copied straight down. [input id, field, label, indented "z toho" row] */
+const CFIELDS = [
+  ['cFat', 'fat', 'Tuky'], ['cSat', 'sat', 'z toho nasycené', 1],
+  ['cCarb', 'carb', 'Sacharidy'], ['cSug', 'sug', 'z toho cukry', 1],
+  ['cFib', 'fib', 'Vláknina'], ['cProt', 'prot', 'Bílkoviny'], ['cSalt', 'salt', 'Sůl']
+];
+const CORDER = ['cNm', 'cKcal', ...CFIELDS.map(c => c[0]), 'cServ'];
+
+/** What people type from a label: "2,8" "2.8" "< 0,5" "17 g" → number. Empty → null, junk → NaN. */
+function numIn(v) {
+  const s = String(v ?? '').replace(/\s+/g, '').replace(/^[<≤~]/, '').replace(/g$/i, '').replace(/,/g, '.');
+  if (!s) return null;
+  const n = Number(s);                  // Number, not parseFloat: "61g3" must not pass as 61
+  return isFinite(n) && n >= 0 ? n : NaN;
+}
+const numOut = v => v == null ? '' : String(v).replace('.', ',');
+
+/* typed values survive an accidental tap outside the sheet (not a reload) */
+let cDraft = null;
+
+function customSheet(existingId, presetName = '', linkCode = null, note = '') {
   const f = existingId ? S.custom.find(x => x.id === existingId) : null;
-  const val = (k, d = '') => f && f[k] != null ? f[k] : d;
+  const key = linkCode || 'new';
+  presetName = presetName ? presetName[0].toUpperCase() + presetName.slice(1) : '';
+  const d = !f && cDraft && cDraft.key === key && Date.now() - cDraft.ts < 30 * 60e3
+    && (!presetName || !cDraft.v.cNm || cDraft.v.cNm === presetName) ? cDraft : null;
+  let unit = d ? d.unit : S.energy;
+  const init = id => {
+    if (d) return d.v[id] || (id === 'cNm' ? presetName : '');
+    if (id === 'cNm') return f ? f.cs : presetName;
+    if (!f) return '';
+    if (id === 'cKcal') return f.kcal != null ? String(en(f.kcal)) : '';
+    if (id === 'cServ') return numOut(f.serving);
+    return numOut(f[CFIELDS.find(c => c[0] === id)[1]]);
+  };
+  const num = id => `<input id="${id}" type="text" inputmode="decimal" enterkeyhint="${id === 'cServ' ? 'done' : 'next'}" autocomplete="off" value="${esc(init(id))}">`;
+  const uName = u => u === 'kj' ? 'kJ' : 'kcal';
   openSheet(`
     <h2>${f ? 'Upravit potravinu' : 'Vlastní potravina'}</h2>
-    <p class="sub">Hodnoty zadejte na 100 g (jako na obalu).</p>
-    <div class="card" style="margin:0">
-      <label class="row"><span>Název</span><input id="cNm" type="text" value="${esc(val('cs', presetName))}" style="width:56%;text-align:left"></label>
-      <label class="row"><span>Energie</span><input id="cKcal" type="number" inputmode="decimal" value="${f && f.kcal != null ? en(f.kcal) : ''}"><em>${EU()}</em></label>
-      <label class="row"><span>Bílkoviny</span><input id="cProt" type="number" inputmode="decimal" value="${val('prot')}"><em>g</em></label>
-      <label class="row"><span>Sacharidy</span><input id="cCarb" type="number" inputmode="decimal" value="${val('carb')}"><em>g</em></label>
-      <label class="row"><span>z toho cukry</span><input id="cSug" type="number" inputmode="decimal" value="${val('sug')}"><em>g</em></label>
-      <label class="row"><span>Tuky</span><input id="cFat" type="number" inputmode="decimal" value="${val('fat')}"><em>g</em></label>
-      <label class="row"><span>z toho nasycené</span><input id="cSat" type="number" inputmode="decimal" value="${val('sat')}"><em>g</em></label>
-      <label class="row"><span>Vláknina</span><input id="cFib" type="number" inputmode="decimal" value="${val('fib')}"><em>g</em></label>
-      <label class="row"><span>Sůl</span><input id="cSalt" type="number" inputmode="decimal" value="${val('salt')}"><em>g</em></label>
-      <label class="row"><span>Porce</span><input id="cServ" type="number" inputmode="numeric" value="${val('serving')}"><em>g</em></label>
-    </div>
+    ${note ? `<p class="note">${note}</p>` : ''}
+    <p class="sub">Opište hodnoty na 100 g (u nápojů na 100 ml) shora dolů, jak jsou na obalu. Jednotku energie přepnete klepnutím na ni.</p>
+    <form class="card cform" id="cForm" style="margin:0" autocomplete="off">
+      <label class="row"><span>Název</span><input id="cNm" type="text" enterkeyhint="next" autocapitalize="sentences" autocomplete="off" value="${esc(init('cNm'))}"></label>
+      <div class="row"><span>Energie</span>${num('cKcal').replace('<input', '<input aria-label="Energie"')}<button type="button" class="ut" id="cEU" aria-label="Přepnout kcal / kJ">${uName(unit)}</button></div>
+      ${CFIELDS.map(([id, , label, ind]) => `<label class="row${ind ? ' ind' : ''}"><span>${label}</span>${num(id)}<em>g</em></label>`).join('')}
+      <label class="row"><span>Porce <small class="muted">nepovinné</small></span>${num('cServ')}<em>g</em></label>
+    </form>
+    <div class="cchk" id="cChk" hidden></div>
     <button class="btn" id="cSave">Uložit</button>
+    ${linkCode ? '<button class="btn ghost" id="cLink">Přiřadit kód k potravině z databáze</button>' : ''}
     ${f ? '<button class="btn danger" id="cDel">Smazat potravinu</button>' : ''}`);
+
+  const form = $('#cForm');
+  const v = id => numIn($('#' + id).value);
+  const stash = () => {
+    if (f) return;
+    cDraft = { key, ts: Date.now(), unit, v: Object.fromEntries(CORDER.map(id => [id, $('#' + id).value])) };
+  };
+
+  /* Catch copying slips before they land in the diary: energy from the nutrients with the
+     label's own factors (fat 9, carbs 4, protein 4, fibre 2 kcal/g) against the energy typed. */
+  const check = showNew => {
+    const box = $('#cChk');
+    const msgs = [];
+    let swap = null;
+    const fat = v('cFat'), carb = v('cCarb'), prot = v('cProt'), e = v('cKcal');
+    const has = x => x != null && !Number.isNaN(x);      // careful: null >= 0 is true in JS
+    const above = (a, b) => has(a) && has(b) && a > b;
+    if (above(v('cSat'), fat)) msgs.push('Nasycené tuky jsou víc než tuky celkem.');
+    if (above(v('cSug'), carb)) msgs.push('Cukry jsou víc než sacharidy celkem.');
+    for (const [id, , label] of CFIELDS) if (v(id) > 100)
+      msgs.push(`${label[0].toUpperCase() + label.slice(1)} ${numOut(v(id))} g – na 100 g potraviny to nejde.`);
+    if (e > 0 && has(fat) && has(carb) && has(prot)) {
+      const calc = 9 * fat + 4 * carb + 4 * prot + 2 * (v('cFib') || 0);
+      const tol = Math.max(20, calc * 0.25);
+      const asKcal = unit === 'kj' ? e / KJ : e, other = unit === 'kj' ? e : e / KJ;
+      if (calc > 0 && Math.abs(asKcal - calc) > tol) {
+        if (Math.abs(other - calc) <= tol) {
+          swap = unit === 'kj' ? 'kcal' : 'kj';
+          msgs.push(`Číslo ${r0(e)} odpovídá spíš ${uName(swap)}.`);
+        } else {
+          const shown = unit === 'kj' ? r0(calc * KJ) : r0(calc);
+          msgs.push(`Z živin vychází asi ${shown} ${uName(unit)}, zadáno ${r0(e)} ${uName(unit)}. Zkontrolujte opsané hodnoty (občas nesedí už údaje na obalu).`);
+        }
+      }
+    }
+    // while a number is being typed, only clear warnings; new ones wait until the field is left
+    if (!msgs.length) { box.hidden = true; return; }
+    if (box.hidden && !showNew) return;
+    box.innerHTML = msgs.map(m => `<p>${m}</p>`).join('')
+      + (swap ? `<button type="button" id="cSwap">Přepnout na ${uName(swap)}</button>` : '');
+    box.hidden = false;
+    if (swap) $('#cSwap').onclick = () => setUnit(swap);
+  };
+  const setUnit = u => { unit = u; $('#cEU').textContent = uName(u); stash(); check(true); };
+  $('#cEU').onclick = () => setUnit(unit === 'kj' ? 'kcal' : 'kj');
+
+  form.onsubmit = ev => ev.preventDefault();
+  form.addEventListener('input', ev => { ev.target.classList.remove('bad'); stash(); check(false); });
+  form.addEventListener('change', () => check(true));
+  // the keyboard's "next" key walks down the label; "done" on the last row just closes the keyboard
+  form.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    const nx = CORDER[CORDER.indexOf(ev.target.id) + 1];
+    if (nx) $('#' + nx).focus(); else ev.target.blur();
+  });
+  if (d) check(true);
+  if (!f) $(init('cNm') ? '#cKcal' : '#cNm').focus();
+  $('#cLink')?.addEventListener('click', () => linkSheet(linkCode));
 
   $('#cSave').onclick = () => {
     const nm = $('#cNm').value.trim();
-    const e0 = parseFloat(String($('#cKcal').value).replace(',', '.'));
-    if (!nm || !isFinite(e0)) { toast('Vyplňte název a energii'); return; }
-    const kcal = enIn(e0);
-    const gv = id => { const v = parseFloat($(id).value.replace(',', '.')); return isFinite(v) ? v : null; };
+    const bad = CORDER.slice(1).filter(id => Number.isNaN(v(id)));
+    bad.forEach(id => $('#' + id).classList.add('bad'));
+    if (bad.length) { toast('Opravte zvýrazněná pole'); return; }
+    const e0 = v('cKcal');
+    if (!nm || e0 == null) { toast('Vyplňte název a energii'); $(nm ? '#cKcal' : '#cNm').focus(); return; }
     const rec = {
-      id: f ? f.id : 'c' + uid(), cs: nm, kcal,
-      prot: gv('#cProt') ?? 0, carb: gv('#cCarb') ?? 0, fat: gv('#cFat') ?? 0,
-      sug: gv('#cSug'), sat: gv('#cSat'), fib: gv('#cFib'), salt: gv('#cSalt'),
-      serving: gv('#cServ')
+      id: f ? f.id : 'c' + uid(), cs: nm, kcal: unit === 'kj' ? r1(e0 / KJ) : e0,
+      prot: v('cProt') ?? 0, carb: v('cCarb') ?? 0, fat: v('cFat') ?? 0,
+      sug: v('cSug'), sat: v('cSat'), fib: v('cFib'), salt: v('cSalt'),
+      serving: v('cServ')
     };
     if (f) Object.assign(f, rec); else S.custom.push(rec);
     if (linkCode) S.barcodes[linkCode] = { src: 'db', srcKind: 'custom', ref: rec.id, ts: Date.now() };
+    cDraft = null;
     save(); closeSheet();
     toast('Uloženo');
     if (tab === 'settings') renderSettings(); else openAdd(rec, 'custom', rec.id);
@@ -1224,7 +1321,7 @@ function renderSettings() {
   const bytes = new Blob([JSON.stringify(S)]).size;
   $('#dataStats').textContent =
     `${dayCount} zapsaných dní · ${S.meals.length} jídel · ${S.custom.length} vlastních potravin · ${Object.keys(S.barcodes).length} kódů · ${(bytes / 1024).toFixed(1)} kB`;
-  $('#verLine').textContent = 'Kalorie 1.1 · ' + (FOODS.length || '…') + ' potravin načteno';
+  $('#verLine').textContent = 'Kalorie 1.2 · ' + (FOODS.length || '…') + ' potravin načteno';
 }
 
 const splitLine = () => {

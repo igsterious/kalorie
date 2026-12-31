@@ -66,6 +66,19 @@ h3{margin:0 0 10px;font-size:15px;letter-spacing:.02em}
 .btn.light{background:rgba(255,255,255,.14);color:#fff;backdrop-filter:blur(6px)}
 .btn.danger{background:transparent;color:var(--bad);border:1px solid var(--bad)}
 
+/* ---------- custom food form (label order) ---------- */
+.cform .row>em,.cform .ut{width:46px;flex:none}
+.cform .row.ind>span{padding-left:14px;color:var(--dim);font-size:14px}
+.cform #cNm{width:58%;text-align:left}
+.cform input.bad{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
+.cform small{font-size:11.5px}
+.ut{background:var(--card2);border:1px dashed var(--dim);border-radius:8px;padding:7px 0;font-size:13px;color:var(--fg)}
+.note{background:var(--card2);border-left:3px solid var(--carb);border-radius:10px;padding:10px 12px;font-size:13.5px;margin:0 0 12px}
+.cchk{background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.45);border-radius:12px;padding:10px 12px;font-size:13.5px;margin:10px 0 0}
+.cchk p{margin:0}
+.cchk p+p{margin-top:6px}
+.cchk button{margin-top:8px;background:none;border:1px solid var(--carb);border-radius:9px;padding:7px 12px;font-size:13px}
+
 /* ---------- summary ring ---------- */
 .summary{display:flex;gap:18px;align-items:center}
 .ring-wrap{position:relative;width:118px;height:118px;flex:none}
