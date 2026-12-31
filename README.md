@@ -100,3 +100,12 @@ Výsledek se vypíše do stránky jako `RESULT:{…}`.
   součtu se počítají jako nula.
 - NutriDatabáze **neobsahuje čárové kódy** — jsou to obecné potraviny, ne
   konkrétní produkty. Proto skener míří do Open Food Facts a kódy si pamatuje.
+
+## Licence dat
+
+**Data o potravinách (`data/foods.json`) nejsou volná k dalšímu použití**:
+patří ÚZEI a platí pro ně
+[licenční podmínky NutriDatabaze.cz](https://www.nutridatabaze.cz/licencni-podminky-a-zpracovani-osobnich-udaju/).
+Kdo je chce použít jinde, musí si je stáhnout přímo z nutridatabaze.cz.
+Aplikace uvádí zdroj podle čl. 6: *Na základě dat z NutriDatabaze.cz, verze
+11.26, ÚZEI, Praha*. Data z Open Food Facts (čárové kódy) jsou pod licencí ODbL.

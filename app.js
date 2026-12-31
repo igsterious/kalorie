@@ -548,12 +548,15 @@ const resultRow = (f, src) => {
     </button>`;
 };
 
+/* NutriDatabaze.cz terms, Art. 6: credit wherever the data is shown to the public */
+const CREDIT = '<p class="hint credit">Na základě dat z <a href="http://www.nutridatabaze.cz/" target="_blank" rel="noopener">NutriDatabaze.cz</a>, verze 11.26, ÚZEI, Praha</p>';
+
 function renderResults(q) {
   const box = $('#results');
   if (!q) { box.innerHTML = renderHome(); wireResults(); return; }
   const hits = search(q);
   box.innerHTML = hits.length
-    ? hits.map(h => resultRow(h.f, h.src)).join('') + '<div class="spacer"></div>'
+    ? hits.map(h => resultRow(h.f, h.src)).join('') + (hits.some(h => h.src === 'db') ? CREDIT : '') + '<div class="spacer"></div>'
     : `<div class="empty">Nic nenalezeno.<br><br></div>
        <button class="btn ghost" id="mkCustom">Vytvořit „${esc(q)}“ jako vlastní potravinu</button>`;
   wireResults(q);
@@ -578,8 +581,8 @@ function renderHome() {
   if (fr.length) secs.push(sec(`Často – ${mealName(addMeal).toLowerCase()}`, fr));
   const rc = rows(S.recent);
   if (rc.length) secs.push(sec('Naposledy použité', rc));
-  if (!secs.length) return '<div class="empty">Začněte psát název potraviny<br>nebo naskenujte čárový kód.</div>' + TIP;
-  return secs.join('') + (S.quick.length ? '' : TIP) + '<div class="spacer"></div>';
+  if (!secs.length) return '<div class="empty">Začněte psát název potraviny<br>nebo naskenujte čárový kód.</div>' + TIP + CREDIT;
+  return secs.join('') + (S.quick.length ? '' : TIP) + CREDIT + '<div class="spacer"></div>';
 }
 
 function wireResults(q) {

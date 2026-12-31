@@ -25,6 +25,7 @@ button,input,select{font:inherit;color:inherit}
 h3{margin:0 0 10px;font-size:15px;letter-spacing:.02em}
 .muted,.hint{color:var(--dim)}
 .hint a{color:var(--acc)}
+.credit{font-size:11.5px;text-align:center;margin:14px 0 0}
 .hint{font-size:13px;margin:8px 0 0}
 .spacer{height:24px}
 
