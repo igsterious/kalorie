@@ -98,7 +98,7 @@ python -m http.server 8765          # v kořeni projektu
 ```
 
 - `python tools/runtest.py` — spustí `tools/selftest.html` v Playwright/Firefoxu:
-  197 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
+  202 kontrol (vyhledávání, přepočty, záznamy, kusy, zkratky, Moje jídla,
   výběr více položek, kJ, přechod přes půlnoc, záloha, převod starých dat,
   formulář vlastní potraviny, neznámé kódy, vložení zkopírované tabulky,
   čtečka ZXing na kreslených kódech, skener s falešnou kamerou a žádný požadavek mimo web)

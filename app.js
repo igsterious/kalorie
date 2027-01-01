@@ -463,7 +463,7 @@ function targetSheet(mode, picked) {
     <div class="segs" style="grid-template-columns:repeat(3,1fr)">
       <button data-td="${T}">Dnes</button><button data-td="${Y}">Včera</button><button data-td="other">Jiný den</button>
     </div>
-    <div class="amt" id="tdOther" hidden><input id="tdDate" type="date" max="${T}" value="${td}" style="font-size:18px"></div>
+    <div class="amt" id="tdOther" hidden><input autocomplete="off" id="tdDate" type="date" max="${T}" value="${td}" style="font-size:18px"></div>
     <div class="segs" style="grid-template-columns:repeat(5,1fr)">
       <button data-tm="">Stejné</button>${MEALS.map(m => `<button data-tm="${m.k}">${m.n}</button>`).join('')}
     </div>
@@ -689,7 +689,7 @@ function openAdd(food, src, ref, existing, opts = {}) {
     <div id="uForm" hidden></div>
     <div class="amt">
       <button class="step" data-step="-1">−</button>
-      <input id="amt" type="number" inputmode="decimal" min="0" step="any">
+      <input autocomplete="off" id="amt" type="number" inputmode="decimal" min="0" step="any">
       <span class="unit" id="amtU">g</span>
       <button class="step" data-step="1">+</button>
     </div>
@@ -756,11 +756,11 @@ function openAdd(food, src, ref, existing, opts = {}) {
     box.hidden = false;
     box.innerHTML = `
       <div class="card uform">
-        <label class="row"><span>Název</span><input id="uNm" type="text" list="uNames" value="${esc(edit?.n || '')}" placeholder="plátek" style="width:56%;text-align:left"></label>
-        <label class="row"><span>Počet kusů</span><input id="uCnt" type="number" inputmode="decimal" value="1"></label>
-        <label class="row"><span>Váží celkem</span><input id="uG" type="number" inputmode="decimal" value="${edit ? r1(edit.g) : ''}"><em>g</em></label>
+        <label class="row" style="border-bottom:0"><span>Název</span><input id="uNm" type="text" autocomplete="off" value="${esc(edit?.n || '')}" placeholder="plátek" style="width:56%;text-align:left"></label>
+        <div class="unames" id="uNames">${UNIT_NAMES.map(x => `<button type="button" data-un="${x}">${x}</button>`).join('')}</div>
+        <label class="row"><span>Počet kusů</span><input autocomplete="off" id="uCnt" type="number" inputmode="decimal" value="1"></label>
+        <label class="row"><span>Váží celkem</span><input autocomplete="off" id="uG" type="number" inputmode="decimal" value="${edit ? r1(edit.g) : ''}"><em>g</em></label>
         <p class="hint" id="uHint">Zvažte víc kusů najednou, průměr bude přesnější.</p>
-        <datalist id="uNames">${UNIT_NAMES.map(x => `<option value="${x}">`).join('')}</datalist>
         <div class="ubtns"><button class="btn" id="uSave">Uložit kus</button>
           ${edit ? '<button class="btn danger" id="uDel">Smazat</button>' : ''}
           <button class="btn ghost" id="uCancel">Zrušit</button></div>
@@ -769,7 +769,14 @@ function openAdd(food, src, ref, existing, opts = {}) {
       const c = parseFloat($('#uCnt').value.replace(',', '.')), w = parseFloat($('#uG').value.replace(',', '.'));
       if (c > 0 && w > 0) $('#uHint').textContent = `1 ${$('#uNm').value.trim() || 'kus'} = ${r1(w / c)} g`;
     };
+    const paintNames = () => $$('#uNames button').forEach(b => b.classList.toggle('on', b.dataset.un === $('#uNm').value.trim()));
     ['uNm', 'uCnt', 'uG'].forEach(id => $('#' + id).oninput = hint);
+    $('#uNm').addEventListener('input', paintNames);
+    $$('#uNames button').forEach(b => b.onclick = () => {
+      $('#uNm').value = b.dataset.un; paintNames(); hint();
+      $('#uCnt').focus(); $('#uCnt').select();            // next: how many pieces
+    });
+    paintNames();
     $(edit ? '#uG' : '#uNm').focus();
     $('#uCancel').onclick = () => { box.hidden = true; box.innerHTML = ''; };
     $('#uSave').onclick = () => {
@@ -905,13 +912,13 @@ function mealSheet(id, preset, onDone) {
     <h2>${m0 ? 'Upravit jídlo' : 'Nové Moje jídlo'}</h2>
     <p class="sub">Sadu potravin zapíšete jedním klepnutím. Když vyplníte hotovou váhu, stane se z jídla recept a zapisuje se po gramech nebo porcích.</p>
     <div class="card" style="margin:0">
-      <label class="row"><span>Název</span><input id="mNm" type="text" value="${esc(m0?.name || '')}" placeholder="např. Snídaně všední" style="width:62%;text-align:left"></label>
+      <label class="row"><span>Název</span><input autocomplete="off" id="mNm" type="text" value="${esc(m0?.name || '')}" placeholder="např. Snídaně všední" style="width:62%;text-align:left"></label>
     </div>
     <div class="items" id="mItems"></div>
     <div class="searchbar" style="padding:10px 0 0"><input id="mQ" type="search" placeholder="Přidat surovinu…" autocomplete="off"></div>
     <div class="mres" id="mRes"></div>
     <div class="card" style="margin:12px 0 0">
-      <label class="row"><span>Hotová váha <small class="muted">(recept)</small></span><input id="mCook" type="number" inputmode="decimal" value="${m0?.cooked || ''}"><em>g</em></label>
+      <label class="row"><span>Hotová váha <small class="muted">(recept)</small></span><input autocomplete="off" id="mCook" type="number" inputmode="decimal" value="${m0?.cooked || ''}"><em>g</em></label>
     </div>
     <p class="hint" id="mTot"></p>
     <button class="btn" id="mSave">Uložit jídlo</button>
@@ -930,7 +937,7 @@ function mealSheet(id, preset, onDone) {
     box.hidden = !items.length;
     box.innerHTML = items.map((it, i) => `
       <div class="it"><span class="nm">${esc(it.name)}<small>${it.u ? `${r1(it.cnt)}× ${esc(it.u.n)} · ` : ''}${en(itemN(it).kcal * it.g / 100)} ${EU()}</small></span>
-        <input type="number" inputmode="decimal" data-ig="${i}" value="${r1(it.g)}"><em>g</em>
+        <input autocomplete="off" type="number" inputmode="decimal" data-ig="${i}" value="${r1(it.g)}"><em>g</em>
         <button data-ix="${i}" aria-label="Odebrat">×</button></div>`).join('');
     $$('#mItems [data-ig]').forEach(inp => inp.onchange = () => {
       const v = parseFloat(String(inp.value).replace(',', '.'));
@@ -1089,7 +1096,7 @@ function manualEntry(note) {
   openSheet(`
     <h2>Čárový kód</h2>
     <p class="sub">${esc(note || 'Zadejte číslice pod čárovým kódem.')}</p>
-    <div class="amt"><input id="codeIn" type="text" inputmode="numeric" placeholder="8594…" style="font-size:22px"></div>
+    <div class="amt"><input autocomplete="off" id="codeIn" type="text" inputmode="numeric" placeholder="8594…" style="font-size:22px"></div>
     <button class="btn" id="codeGo">Vyhledat</button>`);
   $('#codeIn').focus();
   $('#codeGo').onclick = () => {
@@ -1498,7 +1505,7 @@ function renderSettings() {
   const bytes = new Blob([JSON.stringify(S)]).size;
   $('#dataStats').textContent =
     `${dayCount} zapsaných dní · ${S.meals.length} jídel · ${S.custom.length} vlastních potravin · ${Object.keys(S.barcodes).length} kódů · ${(bytes / 1024).toFixed(1)} kB`;
-  $('#verLine').textContent = 'Kalorie 1.6 · ' + (FOODS.length || '…') + ' potravin načteno';
+  $('#verLine').textContent = 'Kalorie 1.6.1 · ' + (FOODS.length || '…') + ' potravin načteno';
 }
 
 const splitLine = () => {

@@ -244,6 +244,10 @@ h3{margin:0 0 10px;font-size:15px;letter-spacing:.02em}
 .units #uAdd{color:var(--acc);border-style:dashed}
 .uform{margin:10px 0 0;padding:6px 14px 12px}
 .uform input{width:96px}
+.unames{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:0 0 10px;border-bottom:1px solid var(--line)}
+.unames::-webkit-scrollbar{display:none}
+.unames button{flex:none;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:5px 11px;font-size:13.5px}
+.unames button.on{background:var(--acc);color:#04130a;border-color:var(--acc)}
 .ubtns{display:flex;gap:8px}
 .ubtns .btn{padding:11px 8px}
 .eq{margin:-6px 0 10px;text-align:center;color:var(--dim);font-size:13px;min-height:18px}

@@ -165,6 +165,7 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     await v14();
     await v15();
     await v16();
+    await v161();
     ok('no errors overall', errs.length === 0, errs.join(' | '));
 
     const fail = checks.filter(c => !c.pass);
@@ -739,6 +740,29 @@ if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('test
     ok('scan button does not move while typing', Math.abs(b.getBoundingClientRect().top - r.top) < 1);
     input('#q', ''); await wait(150);
     await tab('today');
+  }
+
+  /* ================================================ v1.6.1: no browser autofill in the app's fields */
+  async function v161() {
+    // Chrome offers saved passwords, cards and addresses above the keyboard on fields that allow autofill
+    const src = (await (await fetch('app.js', { cache: 'no-store' })).text()) + (await (await fetch('index.html', { cache: 'no-store' })).text());
+    // (num() builds its inputs with autocomplete="off"; one call site only adds an aria-label by text replace)
+    const bare = (src.replace(/\.replace\('<input', '<input [^']*'\)/g, '').match(/<input\b[^>]*>/g) || []).filter(t => !/autocomplete="off"/.test(t) && !/type="file"/.test(t));
+    ok('every input in the app says autocomplete="off"', bare.length === 0, bare.join(' '));
+    ok('no <datalist> (Chrome shows it in its autofill strip)', !/<datalist/.test(src));
+    // the portion name comes from our own chips
+    await fresh(); await openFood('maslo', 'Máslo');
+    click('#uAdd'); await wait(30);
+    const names = [...document.querySelectorAll('#uNames button')].map(b => b.textContent);
+    ok('portion form offers the names as chips', names.includes('plátek') && names.includes('balení') && names.length >= 9, names.join(','));
+    const kus = [...document.querySelectorAll('#uNames button')].find(b => b.dataset.un === 'kus');
+    kus && kus.click(); await wait(30);
+    ok('tapping a chip fills the name and moves on to the count', $('#uNm').value === 'kus' && kus.classList.contains('on') && document.activeElement === $('#uCnt'),
+      $('#uNm').value + ' / ' + document.activeElement?.id);
+    input('#uNm', 'kostka'); await wait(20);
+    ok('typing your own name un-marks the chip', !kus.classList.contains('on'));
+    click('#uCancel'); await wait(30);
+    await closeSheet(); input('#q', ''); await tab('today');
   }
 
   addEventListener('load', () => run().catch(e => {
